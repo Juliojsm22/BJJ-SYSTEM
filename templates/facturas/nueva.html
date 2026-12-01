@@ -21,7 +21,7 @@
         <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
             <div style="flex:1 1 100%; position: relative;">
                 <i class="fas fa-qrcode" style="position: absolute; left: 12px; top: 12px; color: var(--text-muted);"></i>
-                <input type="text" id="quickScannerInput" class="form-control" placeholder="Escanear o escribir Tracking/WR..." autocomplete="off" style="padding-left: 36px;">
+                <input type="text" id="quickScannerInput" class="form-control" placeholder="Escanear o escribir Tracking/WR..." autocomplete="off" autofocus style="padding-left: 36px;">
             </div>
             <div style="display:flex; gap:10px; flex:1 1 100%;">
                 <button type="button" class="btn btn-primary" onclick="abrirScanner(document.getElementById('quickScannerInput'))" title="Escanear con Cámara del Dispositivo" style="flex:1; justify-content:center; height: 38px; display:flex; align-items:center; gap:8px;">
@@ -271,6 +271,7 @@ function procesarBusquedaRapida() {
     
     if (foundInCurrent) {
         input.value = '';
+        input.focus();
         return;
     }
     
@@ -289,10 +290,12 @@ function procesarBusquedaRapida() {
             } else {
                 mostrarFeedback(res.error || 'No se encontró ningún paquete pendiente con ese código.', 'error');
             }
+            input.focus();
         })
         .catch(err => {
             mostrarFeedback('Error en la búsqueda del paquete.', 'error');
             console.error(err);
+            input.focus();
         });
 }
 
@@ -338,5 +341,16 @@ if (cid) {
     sel.value = cid;
     cargarPaquetesCliente(cid);
 }
+
+// Autofocus automático en la barra de escaneo
+function enfocarQuickScanner() {
+    const input = document.getElementById('quickScannerInput');
+    if (input) input.focus({ preventScroll: true });
+}
+document.addEventListener('DOMContentLoaded', () => {
+    enfocarQuickScanner();
+    setTimeout(enfocarQuickScanner, 100);
+});
+window.addEventListener('load', enfocarQuickScanner);
 </script>
 {% endblock %}
