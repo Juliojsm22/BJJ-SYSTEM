@@ -11,6 +11,114 @@
 .datatable-top, .datatable-bottom { padding: 16px 24px; font-size: 14px; color: var(--text-muted); }
 .datatable-selector { padding: 6px; border: 1px solid var(--border); border-radius: 6px; outline: none; font-family: 'Outfit', sans-serif; }
 .datatable-input { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; outline: none; width: 250px; font-family: 'Outfit', sans-serif; }
+
+/* Barra de acciones masivas */
+.bulk-pay-bar {
+    display: none;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    background: rgba(61, 91, 160, 0.1);
+    border: 1.5px solid var(--accent);
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+    animation: fadeInBar 0.18s ease;
+}
+.bulk-pay-bar.visible {
+    display: flex;
+}
+@keyframes fadeInBar {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+.factura-check {
+    width: 17px;
+    height: 17px;
+    cursor: pointer;
+    accent-color: var(--accent);
+}
+tr.row-selected td {
+    background: rgba(61, 91, 160, 0.08) !important;
+}
+
+/* Modal de pago masivo y efectivo */
+.efectivo-box {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 16px;
+}
+.moneda-toggle {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface);
+}
+.moneda-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: 'Outfit', sans-serif;
+}
+.moneda-btn.active {
+    background: var(--accent);
+    color: #fff;
+}
+.efectivo-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.efectivo-prefix {
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--accent);
+    min-width: 26px;
+    text-align: center;
+}
+.efectivo-resumen {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    display: none;
+}
+.efectivo-resumen.ok {
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--text);
+}
+.efectivo-resumen.faltante {
+    background: rgba(233, 69, 96, 0.12);
+    border: 1px solid rgba(233, 69, 96, 0.35);
+    color: #e94560;
+}
+.modal-facturas-chips {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 8px;
+    max-height: 76px;
+    overflow-y: auto;
+}
+.modal-factura-chip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+}
 </style>
 {% endblock %}
 
@@ -36,22 +144,82 @@
     {% endif %}
 </div>
 
+<!-- Barra flotante de pago múltiple -->
+<div id="bulkPayBar" class="bulk-pay-bar">
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+        <span style="display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:8px; background:var(--accent); color:white;">
+            <i class="fas fa-check-double"></i>
+        </span>
+        <div>
+            <div style="font-weight:700; color:var(--text); font-size:15px;" id="bulkCountLabel">0 facturas seleccionadas</div>
+            <div style="font-size:13px; color:var(--text-muted);">
+                Total acumulado: <strong style="color:var(--success);" id="bulkTotalUSD">$0.00</strong>
+                (<span id="bulkTotalNIO">C$0.00</span>)
+            </div>
+        </div>
+    </div>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="limpiarSeleccionMasiva()">
+            <i class="fas fa-times"></i> Limpiar
+        </button>
+        <button type="button" class="btn btn-success" style="background:#10b981; color:white; border:none;" onclick="abrirModalPagoMasivo()">
+            <i class="fas fa-money-bill-wave"></i> Marcar como Pagadas
+        </button>
+    </div>
+</div>
+
 <div class="card">
-    <div class="table-wrap">
+    <div class="table-wrap" id="tablaFacturasWrap">
         {% if facturas %}
         <table id="tablaFacturas">
             <thead>
-                <tr><th>Número</th><th>Cliente</th><th>Fecha</th><th>Paquetes</th><th>Total</th><th>Estado</th><th>Acciones</th></tr>
+                <tr>
+                    <th data-sortable="false" style="width:42px; text-align:center;">
+                        {% if estado != 'pagada' %}
+                        <input type="checkbox" id="selectAllFacturas" class="factura-check" title="Seleccionar pendientes visibles" onclick="event.stopPropagation()">
+                        {% endif %}
+                    </th>
+                    <th>Número</th>
+                    <th>Cliente</th>
+                    <th>Fecha</th>
+                    <th>Paquetes</th>
+                    <th>Total</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                </tr>
             </thead>
             <tbody>
                 {% for f in facturas %}
                 <tr>
+                    <td style="text-align:center;">
+                        {% if f.estado != 'pagada' %}
+                        <input type="checkbox" class="factura-check factura-row-check"
+                               data-id="{{ f.id }}"
+                               data-numero="{{ f.numero }}"
+                               data-total="{{ '%.2f'|format(f.total or 0) }}"
+                               data-cliente="{{ f.cliente.nombre_completo|e }}"
+                               title="Seleccionar {{ f.numero }} para pagar">
+                        {% else %}
+                        <i class="fas fa-check-circle" style="color:var(--success); opacity:0.55;" title="Ya pagada"></i>
+                        {% endif %}
+                    </td>
                     <td><strong style="font-family:'Syne',sans-serif;">{{ f.numero }}</strong></td>
                     <td>{{ f.cliente.nombre_completo }}</td>
                     <td style="color:var(--text-muted);font-size:12px;">{{ f.fecha_emision.strftime('%d/%m/%Y %H:%M') }}</td>
                     <td style="color:var(--text-muted)">{{ f.paquetes|length }} paquete(s)</td>
                     <td style="font-family:'Syne',sans-serif;font-weight:700;font-size:16px;color:var(--success)">${{ "%.2f"|format(f.total) }}</td>
-                    <td><span class="badge badge-{{ f.estado }}">{{ f.estado|capitalize }}</span></td>
+                    <td>
+                        <span class="badge badge-{{ f.estado }}">{{ f.estado|capitalize }}</span>
+                        {% if f.estado == 'pagada' and f.pagos %}
+                        {% set p0 = f.pagos[0] %}
+                        <div style="font-size:11px; color:var(--text-muted); margin-top:4px; line-height:1.3;">
+                            {{ p0.metodo_pago }}
+                            {% if p0.monto_recibido is not none %}
+                            · Pagó con <strong>{{ p0.monto_recibido_texto }}</strong>
+                            {% endif %}
+                        </div>
+                        {% endif %}
+                    </td>
                     <td>
                         <div style="display:flex;gap:6px;">
                             <a href="{{ url_for('facturas.detalle', id=f.id) }}" class="btn btn-sm btn-secondary"><i class="fas fa-eye"></i></a>
@@ -59,7 +227,7 @@
                             {% if current_user.rol == 'admin' %}
                             <a href="{{ url_for('facturas.editar', id=f.id) }}" class="btn btn-sm btn-warning" title="Editar"><i class="fas fa-edit"></i></a>
                             <form method="POST" action="{{ url_for('facturas.eliminar', id=f.id) }}" style="display:inline;" onsubmit="return confirm('¿Eliminar factura?')">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                                 <button type="submit" class="btn btn-sm btn-danger" title="Eliminar"><i class="fas fa-trash"></i></button>
                             </form>
                             {% endif %}
@@ -75,6 +243,76 @@
     </div>
 </div>
 
+<!-- Modal Pago Múltiple -->
+<div id="modalPagoMasivo" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.65); z-index:9999; justify-content:center; align-items:center; padding:16px;">
+    <div style="background:var(--surface); padding:24px; border-radius:12px; max-width:460px; width:100%; max-height:92vh; overflow-y:auto; position:relative; box-shadow:0 10px 25px rgba(0,0,0,0.25);">
+        <button type="button" onclick="cerrarModalPagoMasivo()" style="position:absolute; top:16px; right:16px; background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-muted);"><i class="fas fa-times"></i></button>
+
+        <h3 id="modalMasivoTitulo" style="font-family:'Syne', sans-serif; color:var(--accent); margin-bottom:16px; font-size:20px;">
+            <i class="fas fa-money-bill-wave"></i> Marcar Facturas como Pagadas
+        </h3>
+
+        <div style="background:var(--surface2); padding:16px; border-radius:10px; margin-bottom:18px; text-align:center;">
+            <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.6px;">Total a Cobrar</div>
+            <div id="modalMasivoTotalUSD" style="font-family:'Syne', sans-serif; font-size:32px; font-weight:800; color:var(--success); margin-top:4px;">$0.00</div>
+            <div id="modalMasivoTotalNIO" style="font-size:14px; font-weight:600; color:var(--text-muted);">C$0.00</div>
+            <div id="modalMasivoChips" class="modal-facturas-chips"></div>
+        </div>
+
+        <form method="POST" action="{{ url_for('facturas.pagar_multiples') }}" id="formPagoMasivo" onsubmit="return validarPagoMasivo()">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <input type="hidden" name="moneda_pago" id="masivoMonedaInput" value="USD"/>
+            <div id="masivoIdsContainer"></div>
+
+            <div class="form-group" style="margin-bottom:14px;">
+                <label>Método de Pago</label>
+                <select name="metodo_pago" id="masivoMetodoSelect" class="form-control" onchange="onMasivoMetodoChange()" required>
+                    <option value="Efectivo">Efectivo</option>
+                    <option value="Tarjeta">Tarjeta</option>
+                    <option value="Transferencia">Transferencia</option>
+                    <option value="Link de Pago">Link de Pago</option>
+                </select>
+            </div>
+
+            <div id="masivoSeccionEfectivo" class="efectivo-box">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                    <label for="masivoMontoRecibido" style="margin:0; font-weight:600; color:var(--text);">
+                        <i class="fas fa-coins" style="color:var(--success);"></i> ¿Con cuánto paga el cliente?
+                    </label>
+                    <div class="moneda-toggle">
+                        <button type="button" id="masivoBtnUSD" class="moneda-btn active" onclick="cambiarMonedaMasivo('USD')">$ USD</button>
+                        <button type="button" id="masivoBtnNIO" class="moneda-btn" onclick="cambiarMonedaMasivo('NIO')">C$ NIO</button>
+                    </div>
+                </div>
+
+                <div class="efectivo-input-wrap">
+                    <span id="masivoPrefijo" class="efectivo-prefix">$</span>
+                    <input type="number" name="monto_recibido" id="masivoMontoRecibido" class="form-control" step="0.01" min="0"
+                           placeholder="Ej. 50.00" oninput="calcularCambioMasivo()">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="ponerMontoExactoMasivo()" style="white-space:nowrap;">
+                        Exacto
+                    </button>
+                </div>
+
+                <div id="masivoResumenEfectivo" class="efectivo-resumen"></div>
+            </div>
+
+            <div class="form-group" style="margin-bottom:18px;">
+                <label>Referencia (Opcional)</label>
+                <input type="text" name="referencia" id="masivoReferencia" class="form-control" placeholder="Ej. Número de voucher o transferencia">
+            </div>
+
+            <div style="display:flex; gap:10px;">
+                <button type="button" class="btn btn-secondary" onclick="cerrarModalPagoMasivo()" style="flex:1; justify-content:center;">Cancelar</button>
+                <button type="submit" id="btnConfirmarMasivo" class="btn btn-primary" style="flex:2; justify-content:center; padding:12px;">
+                    <i class="fas fa-check-circle"></i> Confirmar Pago
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal Exportar Excel -->
 <div id="exportModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:9999; justify-content:center; align-items:center;">
     <div style="background:var(--surface); padding:24px; border-radius:12px; max-width:400px; width:90%; position:relative;">
         <button type="button" onclick="cerrarExportModal()" style="position:absolute; top:12px; right:12px; background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-muted);"><i class="fas fa-times"></i></button>
@@ -126,13 +364,34 @@
 {% block extra_js %}
 <script src="https://cdn.jsdelivr.net/npm/simple-datatables@latest" type="text/javascript"></script>
 <script>
+const TASA_CAMBIO = 37;
+const selectedFacturas = new Map();
+let masivoTotalUSD = 0;
+let masivoMoneda = 'USD';
+
+function fmtMoney(val) {
+    return Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 document.addEventListener("DOMContentLoaded", function() {
     const table = document.getElementById("tablaFacturas");
     if (table) {
-        new simpleDatatables.DataTable(table, {
+        const dt = new simpleDatatables.DataTable(table, {
             searchable: true,
             perPage: 15,
             perPageSelect: [10, 15, 25, 50, 100],
+            columns: [
+                { select: 0, sortable: false }
+            ],
             labels: {
                 placeholder: "Buscar en los resultados...",
                 perPage: "facturas por página",
@@ -140,8 +399,278 @@ document.addEventListener("DOMContentLoaded", function() {
                 info: "Mostrando {start} a {end} de {rows} facturas"
             }
         });
+
+        ['datatable.page', 'datatable.search', 'datatable.sort', 'datatable.perpage', 'datatable.update'].forEach(ev => {
+            if (typeof dt.on === 'function') {
+                dt.on(ev, () => requestAnimationFrame(syncVisibleCheckboxes));
+            }
+        });
+
+        const wrap = document.getElementById('tablaFacturasWrap');
+        if (wrap) {
+            const observer = new MutationObserver(() => requestAnimationFrame(syncVisibleCheckboxes));
+            observer.observe(wrap, { childList: true, subtree: true });
+        }
     }
 });
+
+// Delegación de eventos para checkboxes (compatible con re-render de simple-datatables)
+document.addEventListener('change', function(e) {
+    if (e.target && e.target.classList.contains('factura-row-check')) {
+        const cb = e.target;
+        const id = cb.dataset.id;
+        if (cb.checked) {
+            selectedFacturas.set(id, {
+                id: id,
+                numero: cb.dataset.numero,
+                total: parseFloat(cb.dataset.total || '0'),
+                cliente: cb.dataset.cliente || ''
+            });
+        } else {
+            selectedFacturas.delete(id);
+        }
+        const tr = cb.closest('tr');
+        if (tr) tr.classList.toggle('row-selected', cb.checked);
+        actualizarBarraMasiva();
+        syncHeaderCheckbox();
+    } else if (e.target && e.target.id === 'selectAllFacturas') {
+        const checked = e.target.checked;
+        document.querySelectorAll('#tablaFacturas tbody .factura-row-check').forEach(cb => {
+            cb.checked = checked;
+            const id = cb.dataset.id;
+            if (checked) {
+                selectedFacturas.set(id, {
+                    id: id,
+                    numero: cb.dataset.numero,
+                    total: parseFloat(cb.dataset.total || '0'),
+                    cliente: cb.dataset.cliente || ''
+                });
+            } else {
+                selectedFacturas.delete(id);
+            }
+            const tr = cb.closest('tr');
+            if (tr) tr.classList.toggle('row-selected', checked);
+        });
+        actualizarBarraMasiva();
+    }
+});
+
+function syncVisibleCheckboxes() {
+    document.querySelectorAll('#tablaFacturas tbody .factura-row-check').forEach(cb => {
+        const isSel = selectedFacturas.has(cb.dataset.id);
+        cb.checked = isSel;
+        const tr = cb.closest('tr');
+        if (tr) tr.classList.toggle('row-selected', isSel);
+    });
+    syncHeaderCheckbox();
+}
+
+function syncHeaderCheckbox() {
+    const headerCb = document.getElementById('selectAllFacturas');
+    if (!headerCb) return;
+    const visibles = Array.from(document.querySelectorAll('#tablaFacturas tbody .factura-row-check'));
+    if (visibles.length === 0) {
+        headerCb.checked = false;
+        headerCb.indeterminate = false;
+        return;
+    }
+    const checkedCount = visibles.filter(cb => cb.checked).length;
+    headerCb.checked = checkedCount === visibles.length;
+    headerCb.indeterminate = checkedCount > 0 && checkedCount < visibles.length;
+}
+
+function actualizarBarraMasiva() {
+    const bar = document.getElementById('bulkPayBar');
+    const count = selectedFacturas.size;
+    let total = 0;
+    selectedFacturas.forEach(item => { total += Number(item.total || 0); });
+    total = Math.round(total * 100) / 100;
+
+    document.getElementById('bulkCountLabel').textContent = count === 1
+        ? '1 factura seleccionada'
+        : `${count} facturas seleccionadas`;
+    document.getElementById('bulkTotalUSD').textContent = `$${fmtMoney(total)}`;
+    document.getElementById('bulkTotalNIO').textContent = `C$${fmtMoney(total * TASA_CAMBIO)}`;
+    bar.classList.toggle('visible', count > 0);
+}
+
+function limpiarSeleccionMasiva() {
+    selectedFacturas.clear();
+    syncVisibleCheckboxes();
+    actualizarBarraMasiva();
+}
+
+function abrirModalPagoMasivo() {
+    if (selectedFacturas.size === 0) return;
+
+    const lista = Array.from(selectedFacturas.values());
+    masivoTotalUSD = Math.round(lista.reduce((acc, f) => acc + Number(f.total || 0), 0) * 100) / 100;
+
+    document.getElementById('modalMasivoTitulo').innerHTML = lista.length > 1
+        ? `<i class="fas fa-layer-group"></i> Pagar ${lista.length} Facturas`
+        : `<i class="fas fa-money-bill-wave"></i> Marcar Factura como Pagada`;
+
+    document.getElementById('modalMasivoTotalUSD').textContent = `$${fmtMoney(masivoTotalUSD)}`;
+    document.getElementById('modalMasivoTotalNIO').textContent = `C$${fmtMoney(masivoTotalUSD * TASA_CAMBIO)}`;
+
+    document.getElementById('modalMasivoChips').innerHTML = lista.map(f =>
+        `<span class="modal-factura-chip">${escapeHtml(f.numero)} · $${fmtMoney(f.total)}</span>`
+    ).join('');
+
+    const idsContainer = document.getElementById('masivoIdsContainer');
+    idsContainer.innerHTML = lista.map(f =>
+        `<input type="hidden" name="factura_ids" value="${escapeHtml(f.id)}">`
+    ).join('');
+
+    document.getElementById('masivoMetodoSelect').value = 'Efectivo';
+    document.getElementById('masivoReferencia').value = '';
+    document.getElementById('masivoMontoRecibido').value = '';
+    cambiarMonedaMasivo('USD');
+    onMasivoMetodoChange();
+
+    document.getElementById('modalPagoMasivo').style.display = 'flex';
+    setTimeout(() => document.getElementById('masivoMontoRecibido').focus(), 80);
+}
+
+function cerrarModalPagoMasivo() {
+    document.getElementById('modalPagoMasivo').style.display = 'none';
+}
+
+function onMasivoMetodoChange() {
+    const metodo = document.getElementById('masivoMetodoSelect').value;
+    const seccion = document.getElementById('masivoSeccionEfectivo');
+    const btn = document.getElementById('btnConfirmarMasivo');
+    if (metodo === 'Efectivo') {
+        seccion.style.display = 'block';
+        calcularCambioMasivo();
+    } else {
+        seccion.style.display = 'none';
+        document.getElementById('masivoMontoRecibido').value = '';
+        btn.disabled = false;
+    }
+}
+
+function cambiarMonedaMasivo(moneda) {
+    masivoMoneda = moneda;
+    document.getElementById('masivoMonedaInput').value = moneda;
+    document.getElementById('masivoBtnUSD').classList.toggle('active', moneda === 'USD');
+    document.getElementById('masivoBtnNIO').classList.toggle('active', moneda === 'NIO');
+    document.getElementById('masivoPrefijo').textContent = moneda === 'NIO' ? 'C$' : '$';
+    document.getElementById('masivoMontoRecibido').placeholder = moneda === 'NIO'
+        ? `Ej. ${fmtMoney(Math.ceil((masivoTotalUSD * TASA_CAMBIO) / 100) * 100)}`
+        : `Ej. ${fmtMoney(Math.ceil(masivoTotalUSD / 10) * 10 || 20)}`;
+    calcularCambioMasivo();
+}
+
+function ponerMontoExactoMasivo() {
+    const input = document.getElementById('masivoMontoRecibido');
+    input.value = masivoMoneda === 'NIO'
+        ? (masivoTotalUSD * TASA_CAMBIO).toFixed(2)
+        : masivoTotalUSD.toFixed(2);
+    calcularCambioMasivo();
+}
+
+function calcularCambioMasivo() {
+    const raw = document.getElementById('masivoMontoRecibido').value;
+    const box = document.getElementById('masivoResumenEfectivo');
+    const btn = document.getElementById('btnConfirmarMasivo');
+
+    if (raw === '' || raw === null) {
+        box.style.display = 'none';
+        box.className = 'efectivo-resumen';
+        box.innerHTML = '';
+        btn.disabled = false;
+        return;
+    }
+
+    const recibido = parseFloat(raw);
+    if (isNaN(recibido) || recibido <= 0) {
+        box.style.display = 'block';
+        box.className = 'efectivo-resumen faltante';
+        box.innerHTML = `<i class="fas fa-exclamation-triangle"></i> Ingresa un monto válido mayor a 0.`;
+        btn.disabled = true;
+        return;
+    }
+
+    const totalNIO = Math.round(masivoTotalUSD * TASA_CAMBIO * 100) / 100;
+
+    if (masivoMoneda === 'USD') {
+        if (recibido + 0.009 < masivoTotalUSD) {
+            const faltaUSD = Math.max(0, masivoTotalUSD - recibido);
+            box.style.display = 'block';
+            box.className = 'efectivo-resumen faltante';
+            box.innerHTML = `
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span>Pagó con:</span><strong>$${fmtMoney(recibido)}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                    <span><i class="fas fa-exclamation-circle"></i> Falta:</span>
+                    <strong>$${fmtMoney(faltaUSD)} (C$${fmtMoney(faltaUSD * TASA_CAMBIO)})</strong>
+                </div>
+            `;
+            btn.disabled = true;
+        } else {
+            const vueltoUSD = Math.max(0, Math.round((recibido - masivoTotalUSD) * 100) / 100);
+            const vueltoNIO = Math.round(vueltoUSD * TASA_CAMBIO * 100) / 100;
+            box.style.display = 'block';
+            box.className = 'efectivo-resumen ok';
+            box.innerHTML = `
+                <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+                    <span style="color:var(--text-muted);">Cliente paga con:</span>
+                    <strong style="color:var(--text); font-size:15px;">$${fmtMoney(recibido)}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(16,185,129,0.25); padding-top:6px;">
+                    <span style="color:var(--success); font-weight:600;">Vuelto / Cambio:</span>
+                    <strong style="color:var(--success); font-size:15px;">$${fmtMoney(vueltoUSD)} <span style="font-size:12px; font-weight:500;">(C$${fmtMoney(vueltoNIO)})</span></strong>
+                </div>
+            `;
+            btn.disabled = false;
+        }
+    } else {
+        const equivUSD = recibido / TASA_CAMBIO;
+        if (recibido + 0.5 < totalNIO) {
+            const faltaNIO = Math.max(0, totalNIO - recibido);
+            box.style.display = 'block';
+            box.className = 'efectivo-resumen faltante';
+            box.innerHTML = `
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span>Pagó con:</span><strong>C$${fmtMoney(recibido)} (≈ $${fmtMoney(equivUSD)})</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                    <span><i class="fas fa-exclamation-circle"></i> Falta:</span>
+                    <strong>C$${fmtMoney(faltaNIO)} ($${fmtMoney(faltaNIO / TASA_CAMBIO)})</strong>
+                </div>
+            `;
+            btn.disabled = true;
+        } else {
+            const vueltoNIO = Math.max(0, Math.round((recibido - totalNIO) * 100) / 100);
+            const vueltoUSD = Math.round((vueltoNIO / TASA_CAMBIO) * 100) / 100;
+            box.style.display = 'block';
+            box.className = 'efectivo-resumen ok';
+            box.innerHTML = `
+                <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+                    <span style="color:var(--text-muted);">Cliente paga con:</span>
+                    <strong style="color:var(--text); font-size:15px;">C$${fmtMoney(recibido)} <span style="font-size:12px; font-weight:500; color:var(--text-muted);">(≈ $${fmtMoney(equivUSD)})</span></strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(16,185,129,0.25); padding-top:6px;">
+                    <span style="color:var(--success); font-weight:600;">Vuelto / Cambio:</span>
+                    <strong style="color:var(--success); font-size:15px;">C$${fmtMoney(vueltoNIO)} <span style="font-size:12px; font-weight:500;">($${fmtMoney(vueltoUSD)})</span></strong>
+                </div>
+            `;
+            btn.disabled = false;
+        }
+    }
+}
+
+function validarPagoMasivo() {
+    if (selectedFacturas.size === 0) return false;
+    const btn = document.getElementById('btnConfirmarMasivo');
+    if (btn.disabled) return false;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
+    return true;
+}
+
 function abrirExportModal() {
     document.getElementById('exportModal').style.display = 'flex';
 }

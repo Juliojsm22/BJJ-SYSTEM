@@ -1,8 +1,7 @@
 from flask import Blueprint, render_template, request, jsonify, flash, redirect, url_for
 from flask_login import login_required, current_user
 from sqlalchemy.orm import joinedload
-from models import Cliente, Factura, Pago, HistorialRastreo, db, registrar_actividad
-from datetime import datetime
+from models import Cliente, Factura, db, procesar_pago_facturas
 
 caja_bp = Blueprint('caja', __name__, url_prefix='/caja')
 
@@ -17,15 +16,20 @@ def check_admin():
 def index():
     # Obtener todos los clientes activos para el buscador
     clientes = Cliente.query.filter_by(activo=True).order_by(Cliente.nombre_completo).all()
-    return render_template('caja/index.html', clientes=clientes)
+    cliente_id = request.args.get('cliente_id', '')
+    return render_template('caja/index.html', clientes=clientes, cliente_id=cliente_id)
 
 @caja_bp.route('/facturas-pendientes')
 @login_required
 def facturas_pendientes():
     cliente_id = request.args.get('cliente_id')
     busqueda = request.args.get('busqueda')
+    todas = request.args.get('todas')
     
-    query = Factura.query.options(joinedload(Factura.paquetes)).filter(
+    query = Factura.query.options(
+        joinedload(Factura.paquetes),
+        joinedload(Factura.cliente)
+    ).filter(
         Factura.estado.in_(['borrador', 'finalizada'])
     )
     
@@ -36,7 +40,7 @@ def facturas_pendientes():
         except ValueError:
             return jsonify([])
     elif busqueda:
-        # Búsqueda por número de factura o nombre de cliente
+        # Búsqueda por número de factura, nombre o cédula de cliente
         busqueda_format = f"%{busqueda}%"
         query = query.join(Cliente).filter(
             db.or_(
@@ -45,6 +49,8 @@ def facturas_pendientes():
                 Cliente.cedula.ilike(busqueda_format)
             )
         )
+    elif todas == '1':
+        pass
     else:
         return jsonify([])
         
@@ -69,60 +75,45 @@ def facturas_pendientes():
 @caja_bp.route('/procesar-pago', methods=['POST'])
 @login_required
 def procesar_pago():
-    factura_id = request.form.get('factura_id')
+    raw_ids = []
+    for item in request.form.getlist('factura_ids'):
+        for part in str(item).split(','):
+            part = part.strip()
+            if part:
+                raw_ids.append(part)
+    if not raw_ids:
+        single_id = request.form.get('factura_id')
+        if single_id:
+            raw_ids = [single_id.strip()]
+
+    if not raw_ids:
+        return jsonify({'success': False, 'error': 'No se proporcionó ninguna factura.'})
+
+    try:
+        factura_ids = list(dict.fromkeys(int(x) for x in raw_ids))
+    except ValueError:
+        return jsonify({'success': False, 'error': 'IDs de factura inválidos.'})
+
+    facturas = Factura.query.options(joinedload(Factura.paquetes)).filter(
+        Factura.id.in_(factura_ids)
+    ).all()
+
+    if len(facturas) != len(factura_ids):
+        return jsonify({'success': False, 'error': 'Una o más facturas no fueron encontradas.'})
+
     metodo_pago = request.form.get('metodo_pago', 'Efectivo')
     referencia = request.form.get('referencia', '')
-    
-    if not factura_id:
-        return jsonify({'success': False, 'error': 'No se proporcionó la factura.'})
-        
-    factura = Factura.query.get(factura_id)
-    if not factura:
-        return jsonify({'success': False, 'error': 'Factura no encontrada.'})
-        
-    if factura.estado == 'pagada':
-        return jsonify({'success': False, 'error': 'La factura ya se encuentra pagada.'})
-        
-    try:
-        # Registrar el pago
-        pago = Pago(
-            factura_id=factura.id,
-            monto=factura.total,
-            metodo_pago=metodo_pago,
-            referencia=referencia,
-            registrado_por=current_user.id
-        )
-        db.session.add(pago)
-        
-        # Actualizar estado de la factura
-        factura.estado = 'pagada'
-        
-        # Actualizar paquetes a 'entregado'
-        for paquete in factura.paquetes:
-            paquete.estado_rastreo = 'entregado'
-            nuevo_historial = HistorialRastreo(
-                paquete_id=paquete.id,
-                estado='entregado',
-                ubicacion='Caja',
-                comentarios=f'Entregado tras pago en caja de factura {factura.numero}',
-                creado_por=current_user.id
-            )
-            db.session.add(nuevo_historial)
-            
-        # Registrar actividad
-        registrar_actividad(
-            current_user.id, 
-            'Cobro en Caja', 
-            f'Pago de ${factura.total:.2f} con {metodo_pago} en factura {factura.numero}'
-        )
-        
-        db.session.commit()
-        return jsonify({
-            'success': True, 
-            'message': f'Factura {factura.numero} cobrada exitosamente con {metodo_pago}.',
-            'factura_id': factura.id
-        })
-        
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({'success': False, 'error': str(e)})
+    monto_recibido = request.form.get('monto_recibido')
+    moneda_pago = request.form.get('moneda_pago', 'USD')
+
+    resultado = procesar_pago_facturas(
+        facturas=facturas,
+        metodo_pago=metodo_pago,
+        usuario_id=current_user.id,
+        referencia=referencia,
+        monto_recibido_raw=monto_recibido,
+        moneda_pago=moneda_pago,
+        ubicacion='Caja',
+        accion_log='Cobro en Caja'
+    )
+    return jsonify(resultado)

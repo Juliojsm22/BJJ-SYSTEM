@@ -11,6 +11,8 @@ COSTOS_AGENCIA = {
     'los_angeles': {'aereo': 5.5, 'maritimo': 2.1, 'celular': 30.0, 'laptop': 40.0}
 }
 
+TASA_CAMBIO = 37.0
+
 def get_local_now():
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=6)
 
@@ -228,10 +230,41 @@ class Pago(db.Model):
     monto = db.Column(db.Float, nullable=False)
     metodo_pago = db.Column(db.String(50), nullable=False) # Efectivo, Transferencia, Tarjeta, etc.
     referencia = db.Column(db.String(100))
+    monto_recibido = db.Column(db.Float, nullable=True)     # Con cuánto pagó el cliente (en la moneda elegida)
+    moneda_pago = db.Column(db.String(10), default='USD')   # 'USD' o 'NIO'
+    vuelto = db.Column(db.Float, nullable=True)             # Vuelto en USD
+    pago_grupal_id = db.Column(db.String(50), nullable=True) # Agrupa facturas pagadas en conjunto
+    total_grupo = db.Column(db.Float, nullable=True)        # Total combinado del grupo en USD
     fecha_pago = db.Column(db.DateTime, default=get_local_now)
     registrado_por = db.Column(db.Integer, db.ForeignKey('usuarios.id'))
 
     usuario = db.relationship('Usuario', backref='pagos_registrados', lazy=True)
+
+    @property
+    def monto_recibido_texto(self):
+        if self.monto_recibido is None:
+            return None
+        if (self.moneda_pago or 'USD') == 'NIO':
+            return f"C${self.monto_recibido:,.2f}"
+        return f"${self.monto_recibido:,.2f}"
+
+    @property
+    def vuelto_cordobas(self):
+        if self.vuelto is None:
+            return None
+        if (self.moneda_pago or 'USD') == 'NIO' and self.monto_recibido is not None:
+            base = self.total_grupo if self.total_grupo else self.monto
+            return round(max(0.0, self.monto_recibido - (base * TASA_CAMBIO)), 2)
+        return round(self.vuelto * TASA_CAMBIO, 2)
+
+    @property
+    def vuelto_texto(self):
+        if self.vuelto is None:
+            return None
+        v_nio = self.vuelto_cordobas
+        if (self.moneda_pago or 'USD') == 'NIO':
+            return f"C${v_nio:,.2f} (${self.vuelto:,.2f})"
+        return f"${self.vuelto:,.2f} (C${v_nio:,.2f})"
 
 class Tarifa(db.Model):
     __tablename__ = 'tarifas'
@@ -295,3 +328,161 @@ def registrar_actividad(usuario_id, accion, detalles=""):
     actividad = RegistroActividad(usuario_id=usuario_id, accion=accion, detalles=detalles)
     db.session.add(actividad)
     db.session.commit()
+
+
+def procesar_pago_facturas(
+    facturas,
+    metodo_pago,
+    usuario_id,
+    referencia="",
+    monto_recibido_raw=None,
+    moneda_pago="USD",
+    ubicacion="Caja",
+    accion_log="Cobro en Caja",
+):
+    """
+    Procesa el pago de una o varias facturas en una sola transacción.
+    Calcula y registra el monto entregado en efectivo y el vuelto correspondiente.
+    Retorna un dict con {'success': bool, ...}.
+    """
+    if not facturas:
+        return {'success': False, 'error': 'No se seleccionaron facturas para pagar.'}
+
+    ya_pagadas = [f.numero for f in facturas if f.estado == 'pagada']
+    if ya_pagadas:
+        return {
+            'success': False,
+            'error': f"Las siguientes facturas ya están pagadas: {', '.join(ya_pagadas)}."
+        }
+
+    metodo_pago = (metodo_pago or 'Efectivo').strip()
+    referencia = (referencia or '').strip()
+    total_usd = round(sum(float(f.total or 0.0) for f in facturas), 2)
+    total_nio = round(total_usd * TASA_CAMBIO, 2)
+
+    monto_recibido = None
+    moneda_norm = 'USD'
+    vuelto_usd = None
+    vuelto_nio = None
+
+    if metodo_pago.lower() == 'efectivo':
+        moneda_norm = 'NIO' if str(moneda_pago or 'USD').upper() in ('NIO', 'CORDOBAS', 'C$') else 'USD'
+        if monto_recibido_raw is not None and str(monto_recibido_raw).strip() != '':
+            try:
+                monto_recibido = round(float(str(monto_recibido_raw).replace(',', '').strip()), 2)
+            except ValueError:
+                return {'success': False, 'error': 'El monto recibido en efectivo no es un número válido.'}
+
+            if monto_recibido <= 0:
+                return {'success': False, 'error': 'El monto recibido en efectivo debe ser mayor a 0.'}
+
+            if moneda_norm == 'USD':
+                if monto_recibido + 0.009 < total_usd:
+                    faltante = round(total_usd - monto_recibido, 2)
+                    return {
+                        'success': False,
+                        'error': f'El efectivo recibido (${monto_recibido:,.2f}) es menor al total (${total_usd:,.2f}). Faltan ${faltante:,.2f}.'
+                    }
+                vuelto_usd = round(max(0.0, monto_recibido - total_usd), 2)
+                vuelto_nio = round(vuelto_usd * TASA_CAMBIO, 2)
+            else:
+                if monto_recibido + 0.5 < total_nio:
+                    faltante_nio = round(total_nio - monto_recibido, 2)
+                    return {
+                        'success': False,
+                        'error': f'El efectivo recibido (C${monto_recibido:,.2f}) es menor al total (C${total_nio:,.2f}). Faltan C${faltante_nio:,.2f}.'
+                    }
+                vuelto_nio = round(max(0.0, monto_recibido - total_nio), 2)
+                vuelto_usd = round(vuelto_nio / TASA_CAMBIO, 2)
+
+    es_multiple = len(facturas) > 1
+    pago_grupal_id = None
+    total_grupo = None
+    if es_multiple:
+        import uuid
+        pago_grupal_id = f"GRP-{get_local_now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+        total_grupo = total_usd
+
+    try:
+        numeros = []
+        facturas_resumen = []
+        for factura in facturas:
+            pago = Pago(
+                factura_id=factura.id,
+                monto=float(factura.total or 0.0),
+                metodo_pago=metodo_pago,
+                referencia=referencia,
+                monto_recibido=monto_recibido,
+                moneda_pago=moneda_norm,
+                vuelto=vuelto_usd,
+                pago_grupal_id=pago_grupal_id,
+                total_grupo=total_grupo,
+                registrado_por=usuario_id
+            )
+            db.session.add(pago)
+
+            factura.estado = 'pagada'
+            numeros.append(factura.numero)
+            facturas_resumen.append({'id': factura.id, 'numero': factura.numero, 'total': float(factura.total or 0.0)})
+
+            for paquete in factura.paquetes:
+                paquete.estado_rastreo = 'entregado'
+                nuevo_historial = HistorialRastreo(
+                    paquete_id=paquete.id,
+                    estado='entregado',
+                    ubicacion=ubicacion,
+                    comentarios=f'Entregado tras pago en {ubicacion.lower()} de factura {factura.numero}',
+                    creado_por=usuario_id
+                )
+                db.session.add(nuevo_historial)
+
+        # Construir resumen legible del efectivo recibido y vuelto
+        detalle_efectivo = ""
+        monto_recibido_texto = None
+        vuelto_texto = None
+        if monto_recibido is not None:
+            monto_recibido_texto = f"C${monto_recibido:,.2f}" if moneda_norm == 'NIO' else f"${monto_recibido:,.2f}"
+            if moneda_norm == 'NIO':
+                vuelto_texto = f"C${vuelto_nio:,.2f} (${vuelto_usd:,.2f})"
+            else:
+                vuelto_texto = f"${vuelto_usd:,.2f} (C${vuelto_nio:,.2f})"
+            detalle_efectivo = f" | Pagó con: {monto_recibido_texto} | Vuelto: {vuelto_texto}"
+
+        if es_multiple:
+            detalle_log = (
+                f"Pago múltiple de ${total_usd:,.2f} ({len(facturas)} facturas: {', '.join(numeros)}) "
+                f"con {metodo_pago}{detalle_efectivo}"
+            )
+            mensaje = (
+                f"{len(facturas)} facturas cobradas exitosamente ({', '.join(numeros)}) "
+                f"por ${total_usd:,.2f} con {metodo_pago}.{detalle_efectivo}"
+            )
+        else:
+            detalle_log = f"Pago de ${total_usd:,.2f} con {metodo_pago} en factura {numeros[0]}{detalle_efectivo}"
+            mensaje = f"Factura {numeros[0]} cobrada exitosamente por ${total_usd:,.2f} con {metodo_pago}.{detalle_efectivo}"
+
+        actividad = RegistroActividad(usuario_id=usuario_id, accion=accion_log, detalles=detalle_log)
+        db.session.add(actividad)
+        db.session.commit()
+
+        return {
+            'success': True,
+            'message': mensaje,
+            'cantidad': len(facturas),
+            'factura_id': facturas[0].id,
+            'factura_ids': [f.id for f in facturas],
+            'facturas': facturas_resumen,
+            'total_usd': total_usd,
+            'total_nio': total_nio,
+            'metodo_pago': metodo_pago,
+            'monto_recibido': monto_recibido,
+            'monto_recibido_texto': monto_recibido_texto,
+            'moneda_pago': moneda_norm,
+            'vuelto_usd': vuelto_usd,
+            'vuelto_nio': vuelto_nio,
+            'vuelto_texto': vuelto_texto,
+            'pago_grupal_id': pago_grupal_id
+        }
+    except Exception as e:
+        db.session.rollback()
+        return {'success': False, 'error': str(e)}

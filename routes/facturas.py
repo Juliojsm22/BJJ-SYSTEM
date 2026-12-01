@@ -24,7 +24,11 @@ def index():
             return redirect(url_for('facturas.index', **filtros))
 
     estado = request.args.get('estado', '')
-    query = Factura.query.options(joinedload(Factura.cliente), joinedload(Factura.paquetes)).join(Cliente)
+    query = Factura.query.options(
+        joinedload(Factura.cliente),
+        joinedload(Factura.paquetes),
+        joinedload(Factura.pagos)
+    ).join(Cliente)
     if estado:
         query = query.filter(Factura.estado == estado)
     facturas = query.order_by(Factura.fecha_emision.desc()).all()
@@ -152,43 +156,93 @@ def finalizar(id):
 @facturas_bp.route('/pagar/<int:id>', methods=['POST'])
 @login_required
 def pagar(id):
-    from models import Pago
+    from models import procesar_pago_facturas
     factura = Factura.query.get_or_404(id)
     if factura.estado == 'finalizada':
         metodo_pago = request.form.get('metodo_pago', 'Efectivo')
         referencia = request.form.get('referencia', '')
-        
-        pago = Pago(
-            factura_id=factura.id,
-            monto=factura.total,
+        monto_recibido = request.form.get('monto_recibido')
+        moneda_pago = request.form.get('moneda_pago', 'USD')
+
+        resultado = procesar_pago_facturas(
+            facturas=[factura],
             metodo_pago=metodo_pago,
+            usuario_id=current_user.id,
             referencia=referencia,
-            registrado_por=current_user.id
+            monto_recibido_raw=monto_recibido,
+            moneda_pago=moneda_pago,
+            ubicacion='Agencia',
+            accion_log='Registró Pago'
         )
-        db.session.add(pago)
-        factura.estado = 'pagada'
-        
-        from models import HistorialRastreo
-        for paquete in factura.paquetes:
-            paquete.estado_rastreo = 'entregado'
-            nuevo_historial = HistorialRastreo(
-                paquete_id=paquete.id,
-                estado='entregado',
-                ubicacion='Agencia',
-                comentarios=f'Entregado tras pago de factura {factura.numero}',
-                creado_por=current_user.id
-            )
-            db.session.add(nuevo_historial)
-            
-        db.session.commit()
-        
-        from models import registrar_actividad
-        registrar_actividad(current_user.id, 'Registró Pago', f'Pago de ${factura.total:.2f} con {metodo_pago} en factura {factura.numero}')
-        
-        flash(f'Factura marcada como pagada con {metodo_pago}.', 'success')
+        if resultado['success']:
+            flash(resultado['message'], 'success')
+        else:
+            flash(resultado['error'], 'error')
     else:
         flash('Solo se pueden pagar facturas finalizadas.', 'warning')
     return redirect(url_for('facturas.detalle', id=id))
+
+@facturas_bp.route('/pagar-multiples', methods=['POST'])
+@login_required
+def pagar_multiples():
+    from models import procesar_pago_facturas
+    raw_ids = []
+    for item in request.form.getlist('factura_ids'):
+        for part in str(item).split(','):
+            part = part.strip()
+            if part:
+                raw_ids.append(part)
+
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+    if not raw_ids:
+        if is_ajax:
+            return jsonify({'success': False, 'error': 'Debes seleccionar al menos una factura.'})
+        flash('Debes seleccionar al menos una factura.', 'warning')
+        return redirect(url_for('facturas.index'))
+
+    try:
+        factura_ids = list(dict.fromkeys(int(x) for x in raw_ids))
+    except ValueError:
+        if is_ajax:
+            return jsonify({'success': False, 'error': 'IDs de factura inválidos.'})
+        flash('IDs de factura inválidos.', 'error')
+        return redirect(url_for('facturas.index'))
+
+    facturas = Factura.query.options(joinedload(Factura.paquetes)).filter(
+        Factura.id.in_(factura_ids)
+    ).all()
+
+    if len(facturas) != len(factura_ids):
+        if is_ajax:
+            return jsonify({'success': False, 'error': 'Una o más facturas no fueron encontradas.'})
+        flash('Una o más facturas no fueron encontradas.', 'error')
+        return redirect(url_for('facturas.index'))
+
+    metodo_pago = request.form.get('metodo_pago', 'Efectivo')
+    referencia = request.form.get('referencia', '')
+    monto_recibido = request.form.get('monto_recibido')
+    moneda_pago = request.form.get('moneda_pago', 'USD')
+
+    resultado = procesar_pago_facturas(
+        facturas=facturas,
+        metodo_pago=metodo_pago,
+        usuario_id=current_user.id,
+        referencia=referencia,
+        monto_recibido_raw=monto_recibido,
+        moneda_pago=moneda_pago,
+        ubicacion='Agencia',
+        accion_log='Registró Pago Múltiple' if len(facturas) > 1 else 'Registró Pago'
+    )
+
+    if is_ajax:
+        return jsonify(resultado)
+
+    if resultado['success']:
+        flash(resultado['message'], 'success')
+    else:
+        flash(resultado['error'], 'error')
+    return redirect(url_for('facturas.index'))
 
 @facturas_bp.route('/pdf/<int:id>')
 @login_required
@@ -451,6 +505,37 @@ def generar_pdf_factura(factura):
         ('LINEBELOW', (4,0), (5,0), 0.5, colors.white),
     ]))
     story.append(total_table)
+
+    # Detalle de pago si la factura está pagada
+    if factura.estado == 'pagada' and factura.pagos:
+        import html as html_lib
+        pago = factura.pagos[0]
+        story.append(Spacer(1, 0.2*inch))
+        pago_lines = [f'<b>Método de Pago:</b> {html_lib.escape(str(pago.metodo_pago or ""))}']
+        if pago.pago_grupal_id and pago.total_grupo:
+            pago_lines.append(f'<b>Pago Múltiple:</b> Total conjunto ${pago.total_grupo:,.2f} (C${pago.total_grupo * 37:,.2f})')
+        if pago.monto_recibido is not None:
+            pago_lines.append(f'<b>Pagó con:</b> {html_lib.escape(pago.monto_recibido_texto)}')
+            if pago.vuelto is not None:
+                pago_lines.append(f'<b>Vuelto:</b> {html_lib.escape(pago.vuelto_texto)}')
+        if pago.referencia:
+            pago_lines.append(f'<b>Referencia:</b> {html_lib.escape(str(pago.referencia))}')
+        if pago.fecha_pago:
+            pago_lines.append(f'<b>Fecha de Pago:</b> {pago.fecha_pago.strftime("%d/%m/%Y %H:%M")}')
+
+        pago_box = Table(
+            [[Paragraph('<br/>'.join(pago_lines), styles['Normal'])]],
+            colWidths=[7*inch]
+        )
+        pago_box.setStyle(TableStyle([
+            ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#f0fdf4')),
+            ('BOX', (0,0), (-1,-1), 0.75, colors.HexColor('#86efac')),
+            ('LEFTPADDING', (0,0), (-1,-1), 10),
+            ('RIGHTPADDING', (0,0), (-1,-1), 10),
+            ('TOPPADDING', (0,0), (-1,-1), 8),
+            ('BOTTOMPADDING', (0,0), (-1,-1), 8),
+        ]))
+        story.append(pago_box)
 
     if factura.notas:
         story.append(Spacer(1, 0.3*inch))

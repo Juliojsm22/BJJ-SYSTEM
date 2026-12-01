@@ -325,8 +325,14 @@ Peso: {{ p.peso }} lb
 
     <!-- Tab Facturas -->
     <div id="tab-facturas" class="tab-pane">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-            <h3 style="color:#1e293b; font-size:16px;">Historial de Facturas</h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
+            <h3 style="color:#1e293b; font-size:16px; margin:0;">Historial de Facturas</h3>
+            {% set facturas_pendientes_cli = cliente.facturas|selectattr('estado', 'ne', 'pagada')|list %}
+            {% if current_user.rol == 'admin' and facturas_pendientes_cli %}
+            <a href="{{ url_for('caja.index', cliente_id=cliente.id) }}" class="btn" style="background:#10b981; color:white; font-size:13px; padding:6px 12px;">
+                <i class="fas fa-cash-register"></i> Cobrar en Caja ({{ facturas_pendientes_cli|length }})
+            </a>
+            {% endif %}
         </div>
         
         {% if cliente.facturas %}
@@ -350,6 +356,14 @@ Peso: {{ p.peso }} lb
                         <td style="padding:12px;">
                             {% if f.estado == 'pagada' %}
                             <span class="badge badge-pagada">Pagada</span>
+                            {% if f.pagos %}
+                            <div style="font-size:11px; color:#64748b; margin-top:4px;">
+                                {{ f.pagos[0].metodo_pago }}
+                                {% if f.pagos[0].monto_recibido is not none %}
+                                · Pagó con <strong>{{ f.pagos[0].monto_recibido_texto }}</strong>
+                                {% endif %}
+                            </div>
+                            {% endif %}
                             {% elif f.estado == 'finalizada' %}
                             <span class="badge badge-finalizada">Finalizada</span>
                             {% else %}
