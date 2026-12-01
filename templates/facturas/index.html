@@ -144,6 +144,9 @@ tr.row-selected td {
 {% endblock %}
 
 {% block topbar_actions %}
+<a href="{{ url_for('facturas.escaneo_masivo') }}" class="btn btn-secondary" style="border-color: var(--accent); color: var(--accent);">
+    <i class="fas fa-barcode"></i> Escaneo Masivo <span class="badge" style="background:rgba(245,158,11,0.2); color:var(--warning); margin-left:4px; font-size:10px; padding:2px 6px;">TEST</span>
+</a>
 <a href="{{ url_for('facturas.nueva') }}" class="btn btn-primary">
     <i class="fas fa-plus"></i> Nueva factura
 </a>

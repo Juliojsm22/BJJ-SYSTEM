@@ -209,7 +209,12 @@ class Factura(db.Model):
     def generar_numero():
         ultimo = Factura.query.order_by(Factura.id.desc()).first()
         num = (ultimo.id + 1) if ultimo else 1
-        return f'FAC-{get_local_now().year}-{num:05d}'
+        year = get_local_now().year
+        numero = f'FAC-{year}-{num:05d}'
+        while Factura.query.filter_by(numero=numero).first():
+            num += 1
+            numero = f'FAC-{year}-{num:05d}'
+        return numero
 
 class HistorialRastreo(db.Model):
     __tablename__ = 'historial_rastreo'

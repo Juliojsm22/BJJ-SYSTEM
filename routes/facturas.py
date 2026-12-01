@@ -324,8 +324,16 @@ def buscar_paquete():
     if xp_match:
         variations.add(xp_match.group(0).upper())
 
+    exclude_raw = request.args.get('exclude_ids', '').strip()
+    exclude_ids = set()
+    if exclude_raw:
+        for part in exclude_raw.split(','):
+            part = part.strip()
+            if part.isdigit():
+                exclude_ids.add(int(part))
+
     # Obtener todos los paquetes pendientes de facturar (sin factura asignada)
-    paquetes_pendientes = Paquete.query.filter_by(factura_id=None).all()
+    paquetes_pendientes = Paquete.query.options(joinedload(Paquete.cliente)).filter_by(factura_id=None).all()
     
     def match_package(p):
         p_tr = (p.tracking_number or '').upper()
@@ -355,24 +363,246 @@ def buscar_paquete():
     paquetes_encontrados = [p for p in paquetes_pendientes if match_package(p)]
     
     if not paquetes_encontrados:
+        # Verificar si el paquete existe pero ya fue facturado anteriormente
+        conds = [
+            Paquete.tracking_number.ilike(f'%{raw_code}%'),
+            Paquete.numero_seguimiento.ilike(f'%{raw_code}%'),
+            Paquete.warehouse.ilike(f'%{raw_code}%'),
+        ]
+        if wr_match:
+            conds.append(Paquete.warehouse.ilike(f'%{wr_match.group(0)}%'))
+        candidatos_facturados = Paquete.query.options(joinedload(Paquete.factura)).filter(
+            Paquete.factura_id != None,
+            db.or_(*conds)
+        ).limit(10).all()
+        for cf in candidatos_facturados:
+            if match_package(cf):
+                num_fac = cf.factura.numero if cf.factura else f"#{cf.factura_id}"
+                return jsonify({
+                    "success": False,
+                    "already_invoiced": True,
+                    "error": f"El paquete '{cf.nombre}' ya fue facturado en {num_fac}."
+                })
         return jsonify({"success": False, "error": f"No se encontró ningún paquete pendiente de facturar con el código '{raw_code}'"})
-    
-    p = paquetes_encontrados[0]
+
+    disponibles = [p for p in paquetes_encontrados if p.id not in exclude_ids]
+    if not disponibles:
+        p0 = paquetes_encontrados[0]
+        return jsonify({
+            "success": False,
+            "already_scanned": True,
+            "error": f"El paquete '{p0.nombre}' ({raw_code}) ya está agregado en tu lista escaneada."
+        })
+
+    p = disponibles[0]
     return jsonify({
         "success": True,
         "paquete": {
             "id": p.id,
             "nombre": p.nombre,
-            "peso": p.peso,
+            "peso": float(p.peso or 0),
             "tipo_envio": p.tipo_envio,
-            "costo": p.costo,
+            "costo": float(p.costo or 0),
             "cliente_id": p.cliente_id,
             "cliente_nombre": p.cliente.nombre_completo if p.cliente else "Desconocido",
+            "cliente_cedula": p.cliente.cedula if p.cliente else "",
+            "cliente_telefono": p.cliente.telefono if p.cliente else "",
             "numero_seguimiento": p.numero_seguimiento,
             "tracking_number": p.tracking_number,
             "warehouse": p.warehouse
         }
     })
+
+
+def _serializar_paquete_pendiente(p):
+    return {
+        "id": p.id,
+        "nombre": p.nombre,
+        "peso": float(p.peso or 0),
+        "tipo_envio": p.tipo_envio,
+        "costo": float(p.costo or 0),
+        "cliente_id": p.cliente_id,
+        "cliente_nombre": p.cliente.nombre_completo if p.cliente else "Desconocido",
+        "cliente_cedula": p.cliente.cedula if p.cliente else "",
+        "cliente_telefono": p.cliente.telefono if p.cliente else "",
+        "numero_seguimiento": p.numero_seguimiento or "",
+        "tracking_number": p.tracking_number or "",
+        "warehouse": p.warehouse or "",
+        "registrado_en": p.registrado_en.strftime('%d/%m/%Y') if p.registrado_en else ""
+    }
+
+
+@facturas_bp.route('/escaneo-masivo')
+@login_required
+def escaneo_masivo():
+    paquetes = Paquete.query.options(joinedload(Paquete.cliente)).filter_by(
+        factura_id=None
+    ).order_by(Paquete.registrado_en.desc()).all()
+    paquetes_json = [_serializar_paquete_pendiente(p) for p in paquetes]
+    return render_template('facturas/escaneo_masivo.html', paquetes_pendientes=paquetes_json)
+
+
+@facturas_bp.route('/escaneo-masivo/paquetes-pendientes')
+@login_required
+def escaneo_masivo_pendientes():
+    paquetes = Paquete.query.options(joinedload(Paquete.cliente)).filter_by(
+        factura_id=None
+    ).order_by(Paquete.registrado_en.desc()).all()
+    return jsonify({
+        "success": True,
+        "paquetes": [_serializar_paquete_pendiente(p) for p in paquetes]
+    })
+
+
+@facturas_bp.route('/escaneo-masivo/procesar-cliente', methods=['POST'])
+@login_required
+def escaneo_masivo_procesar_cliente():
+    from models import TASA_CAMBIO, RegistroActividad, get_local_now
+    import re
+    import urllib.parse
+
+    data = request.get_json(silent=True) or request.form
+    try:
+        cliente_id = int(data.get('cliente_id'))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Cliente inválido."}), 400
+
+    raw_paq_ids = data.get('paquete_ids')
+    if isinstance(raw_paq_ids, str):
+        paquete_ids = [int(x.strip()) for x in raw_paq_ids.split(',') if x.strip().isdigit()]
+    elif isinstance(raw_paq_ids, list):
+        try:
+            paquete_ids = [int(x) for x in raw_paq_ids]
+        except (TypeError, ValueError):
+            paquete_ids = []
+    else:
+        paquete_ids = [int(x) for x in request.form.getlist('paquete_ids') if str(x).isdigit()]
+
+    paquete_ids = list(dict.fromkeys(paquete_ids))
+    if not paquete_ids:
+        return jsonify({"success": False, "error": "No se proporcionaron paquetes para este cliente."}), 400
+
+    modo_test_raw = data.get('modo_test', True)
+    if isinstance(modo_test_raw, bool):
+        modo_test = modo_test_raw
+    else:
+        modo_test = str(modo_test_raw).strip().lower() in ('1', 'true', 'yes', 'si', 'on')
+
+    estado_inicial = str(data.get('estado_inicial', 'borrador')).strip().lower()
+    if estado_inicial not in ('borrador', 'finalizada'):
+        estado_inicial = 'borrador'
+
+    notas = str(data.get('notas', '') or '').strip()
+    try:
+        indice_lote = int(data.get('indice_lote', 1))
+    except (TypeError, ValueError):
+        indice_lote = 1
+
+    cliente = Cliente.query.get(cliente_id)
+    if not cliente:
+        return jsonify({"success": False, "error": f"Cliente #{cliente_id} no encontrado."}), 404
+
+    paquetes_db = Paquete.query.options(joinedload(Paquete.factura)).filter(
+        Paquete.id.in_(paquete_ids)
+    ).all()
+    paquetes_por_id = {p.id: p for p in paquetes_db}
+
+    faltantes = [pid for pid in paquete_ids if pid not in paquetes_por_id]
+    if faltantes:
+        return jsonify({"success": False, "error": f"Paquete(s) no encontrados en la base de datos: {faltantes}."}), 400
+
+    otro_cliente = [p.nombre for p in paquetes_db if p.cliente_id != cliente_id]
+    if otro_cliente:
+        return jsonify({
+            "success": False,
+            "error": f"Los paquetes ({', '.join(otro_cliente)}) no pertenecen a {cliente.nombre_completo}."
+        }), 400
+
+    ya_facturados = [
+        f"{p.nombre} ({p.factura.numero if p.factura else '#' + str(p.factura_id)})"
+        for p in paquetes_db if p.factura_id is not None
+    ]
+    if ya_facturados:
+        return jsonify({
+            "success": False,
+            "error": f"Ya fueron facturados previamente: {', '.join(ya_facturados)}."
+        }), 409
+
+    total_usd = round(sum(float(p.costo or 0.0) for p in paquetes_db), 2)
+    total_nio = round(total_usd * TASA_CAMBIO, 2)
+
+    # MODO TEST: Solo valida en BD y simula sin escribir ni modificar ningún registro
+    if modo_test:
+        numero_simulado = f"TEST-FAC-{get_local_now().year}-{indice_lote:05d}"
+        return jsonify({
+            "success": True,
+            "modo_test": True,
+            "cliente_id": cliente.id,
+            "cliente_nombre": cliente.nombre_completo,
+            "numero": numero_simulado,
+            "estado": estado_inicial,
+            "cantidad_paquetes": len(paquetes_db),
+            "paquete_ids": [p.id for p in paquetes_db],
+            "total_usd": total_usd,
+            "total_nio": total_nio,
+            "message": f"[TEST OK] Se crearía {numero_simulado} para {cliente.nombre_completo} ({len(paquetes_db)} paq.) por ${total_usd:,.2f}."
+        })
+
+    # MODO REAL: Crear factura independiente únicamente para este cliente
+    try:
+        factura = Factura(
+            numero=Factura.generar_numero(),
+            cliente_id=cliente.id,
+            notas=notas,
+            creado_por=current_user.id,
+            estado=estado_inicial
+        )
+        db.session.add(factura)
+        db.session.flush()
+
+        factura.paquetes = paquetes_db
+        for p in paquetes_db:
+            p.estado_rastreo = 'listo_para_retirar'
+
+        factura.total = factura.calcular_total()
+
+        actividad = RegistroActividad(
+            usuario_id=current_user.id,
+            accion='Creó Factura (Escaneo Masivo)',
+            detalles=f'Factura {factura.numero} ({estado_inicial}) para {cliente.nombre_completo} con {len(paquetes_db)} paquete(s) por ${factura.total:,.2f}'
+        )
+        db.session.add(actividad)
+        db.session.commit()
+
+        # Enlace directo a WhatsApp
+        tel_raw = cliente.telefono or ''
+        tel = re.sub(r'[\s\-\+\(\)]', '', tel_raw)
+        if tel and len(tel) == 8:
+            tel = '505' + tel
+        msg = (f"Hola {cliente.nombre_completo}, adjunto su factura {factura.numero} "
+               f"por un total de ${factura.total:.2f}. Gracias por preferirnos.")
+        wa_url = f"https://wa.me/{tel}?text={urllib.parse.quote(msg)}" if tel else f"https://wa.me/?text={urllib.parse.quote(msg)}"
+
+        return jsonify({
+            "success": True,
+            "modo_test": False,
+            "factura_id": factura.id,
+            "cliente_id": cliente.id,
+            "cliente_nombre": cliente.nombre_completo,
+            "numero": factura.numero,
+            "estado": factura.estado,
+            "cantidad_paquetes": len(paquetes_db),
+            "paquete_ids": [p.id for p in paquetes_db],
+            "total_usd": float(factura.total or 0),
+            "total_nio": round(float(factura.total or 0) * TASA_CAMBIO, 2),
+            "detalle_url": url_for('facturas.detalle', id=factura.id),
+            "pdf_url": url_for('facturas.generar_pdf', id=factura.id),
+            "whatsapp_url": wa_url,
+            "message": f"Factura {factura.numero} creada para {cliente.nombre_completo} por ${factura.total:,.2f}."
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"success": False, "error": f"Error al crear factura de {cliente.nombre_completo}: {str(e)}"}), 500
 
 @facturas_bp.route('/eliminar/<int:id>', methods=['POST'])
 @login_required

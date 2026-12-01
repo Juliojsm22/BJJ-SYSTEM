@@ -1,0 +1,1279 @@
+{% extends "base.html" %}
+{% block title %}Escaneo Masivo de Facturas{% endblock %}
+{% block page_title %}Escaneo Masivo de Facturas{% endblock %}
+
+{% block extra_css %}
+<style>
+.masivo-wrap {
+    max-width: 1120px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+.scanner-hero {
+    background: var(--surface);
+    border: 1.5px solid var(--accent);
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow: 0 4px 16px rgba(61, 91, 160, 0.08);
+}
+.scanner-input-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.scanner-input-box {
+    flex: 1 1 280px;
+    position: relative;
+}
+.scanner-input-box i {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--accent);
+    font-size: 16px;
+}
+.scanner-input-box input {
+    padding-left: 42px;
+    height: 46px;
+    font-size: 15px;
+    font-weight: 500;
+}
+.scan-feedback {
+    display: none;
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+}
+.scan-feedback.success {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--success);
+}
+.scan-feedback.warning {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: var(--warning);
+}
+.scan-feedback.error {
+    background: rgba(233, 69, 96, 0.14);
+    border: 1px solid rgba(233, 69, 96, 0.35);
+    color: #e94560;
+}
+.scan-feedback.info {
+    background: rgba(61, 91, 160, 0.12);
+    border: 1px solid rgba(61, 91, 160, 0.3);
+    color: var(--accent);
+}
+
+.stats-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+}
+@media (max-width: 720px) {
+    .stats-strip { grid-template-columns: 1fr; }
+}
+.stat-pill {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+.stat-pill-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+}
+.stat-pill-num {
+    font-family: 'Syne', sans-serif;
+    font-size: 24px;
+    font-weight: 800;
+    line-height: 1.1;
+}
+.stat-pill-lbl {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.control-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.control-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-end;
+    justify-content: space-between;
+}
+.control-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 190px;
+    flex: 1 1 190px;
+}
+.control-field label {
+    font-size: 12px;
+    margin: 0;
+}
+
+/* Progreso de cola */
+.progress-box {
+    display: none;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+}
+.progress-track {
+    width: 100%;
+    height: 10px;
+    background: var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 8px 0;
+}
+.progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.25s ease;
+}
+.progress-fill.test-mode { background: #f59e0b; }
+.progress-fill.real-mode { background: #10b981; }
+
+/* Tarjetas por cliente */
+.clientes-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+.cliente-batch-card {
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.cliente-batch-card.status-processing {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(61, 91, 160, 0.2);
+}
+.cliente-batch-card.status-test-ok {
+    border-color: #f59e0b;
+}
+.cliente-batch-card.status-created {
+    border-color: #10b981;
+}
+.cliente-batch-card.status-error {
+    border-color: #e94560;
+}
+.cliente-batch-header {
+    padding: 14px 18px;
+    background: var(--surface2);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.cliente-avatar-sm {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: rgba(61, 91, 160, 0.15);
+    color: var(--accent);
+    font-weight: 800;
+    font-family: 'Syne', sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.pkg-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+}
+.pkg-row:last-child {
+    border-bottom: none;
+}
+.cliente-batch-footer {
+    padding: 12px 18px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+}
+.status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.status-chip.pending { background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); }
+.status-chip.processing { background: rgba(61, 91, 160, 0.15); color: var(--accent); }
+.status-chip.test-ok { background: rgba(245, 158, 11, 0.18); color: #d97706; }
+.status-chip.created { background: rgba(16, 185, 129, 0.16); color: var(--success); }
+.status-chip.error { background: rgba(233, 69, 96, 0.16); color: #e94560; }
+
+/* Selector manual desplegable de pendientes */
+.manual-picker-list {
+    max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-top: 10px;
+}
+.manual-picker-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+}
+.manual-picker-row:last-child { border-bottom: none; }
+</style>
+{% endblock %}
+
+{% block topbar_actions %}
+<button type="button" class="btn btn-secondary" onclick="sincronizarPendientes()" id="btnSyncPendientes">
+    <i class="fas fa-sync-alt"></i> Sincronizar Pendientes
+</button>
+<a href="{{ url_for('facturas.index') }}" class="btn btn-secondary">
+    <i class="fas fa-arrow-left"></i> Volver a Facturas
+</a>
+{% endblock %}
+
+{% block content %}
+<input type="hidden" id="csrfTokenInput" value="{{ csrf_token() }}"/>
+
+<div class="masivo-wrap">
+
+    <!-- Aviso de modo test / flujo -->
+    <div class="alert alert-warning" style="margin-bottom:0; align-items:flex-start;">
+        <i class="fas fa-flask" style="margin-top:3px;"></i>
+        <div>
+            <strong>Facturación Masiva por Escaneo (Opción de Prueba / Test):</strong>
+            Escanea todos los paquetes seguidos sin importar el cliente. El sistema los agrupa automáticamente en <strong>facturas independientes por cliente</strong> y los procesa en cola pausada (1 cliente a la vez) para no saturar el servidor.
+            Usa primero <strong>Ejecutar Test (Simulación)</strong> para validar sin guardar nada en la base de datos.
+        </div>
+    </div>
+
+    <!-- Zona de escaneo continuo -->
+    <div class="scanner-hero">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div style="font-family:'Syne', sans-serif; font-weight:700; font-size:17px; color:var(--accent);">
+                <i class="fas fa-barcode"></i> Escáner Continuo de Paquetes
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnSonido" class="btn btn-secondary btn-sm" onclick="toggleSonido()">
+                    <i class="fas fa-volume-up"></i> Sonido: ON
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="toggleManualPicker()">
+                    <i class="fas fa-search-plus"></i> Buscar / Agregar manual
+                </button>
+                <button type="button" class="btn btn-warning btn-sm" onclick="cargarMuestraPrueba()" title="Agrega varios paquetes pendientes de distintos clientes para probar sin escáner">
+                    <i class="fas fa-vial"></i> Cargar muestra para Test
+                </button>
+            </div>
+        </div>
+
+        <div class="scanner-input-row">
+            <div class="scanner-input-box">
+                <i class="fas fa-qrcode"></i>
+                <input type="text" id="scannerInput" class="form-control"
+                       placeholder="Escanea o escribe Tracking / Warehouse / Guía BJJ y presiona Enter..."
+                       autocomplete="off" autofocus>
+            </div>
+            <button type="button" class="btn btn-primary" style="height:46px;" onclick="procesarEscaneo()">
+                <i class="fas fa-plus-circle"></i> Agregar
+            </button>
+            <button type="button" class="btn btn-secondary" style="height:46px;" onclick="abrirScanner(document.getElementById('scannerInput'))">
+                <i class="fas fa-camera"></i> Cámara
+            </button>
+        </div>
+
+        <div id="scanFeedback" class="scan-feedback"></div>
+
+        <!-- Panel desplegable para buscar paquetes pendientes manualmente -->
+        <div id="manualPickerBox" style="display:none; margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="manualFilterInput" class="form-control" style="flex:1; min-width:220px;"
+                       placeholder="Filtrar paquetes pendientes por cliente, nombre, WR o tracking..."
+                       oninput="renderManualPicker()">
+                <span id="manualPickerCount" style="font-size:12px; color:var(--text-muted);"></span>
+            </div>
+            <div id="manualPickerList" class="manual-picker-list"></div>
+        </div>
+    </div>
+
+    <!-- Métricas en vivo -->
+    <div class="stats-strip">
+        <div class="stat-pill">
+            <div class="stat-pill-icon" style="background:rgba(61,91,160,0.12); color:var(--accent);">
+                <i class="fas fa-boxes"></i>
+            </div>
+            <div>
+                <div class="stat-pill-num" id="statPaquetes">0</div>
+                <div class="stat-pill-lbl">Paquetes escaneados</div>
+            </div>
+        </div>
+        <div class="stat-pill">
+            <div class="stat-pill-icon" style="background:rgba(16,185,129,0.14); color:var(--success);">
+                <i class="fas fa-file-invoice"></i>
+            </div>
+            <div>
+                <div class="stat-pill-num" id="statClientes">0</div>
+                <div class="stat-pill-lbl">Facturas independientes (1 por cliente)</div>
+            </div>
+        </div>
+        <div class="stat-pill">
+            <div class="stat-pill-icon" style="background:rgba(245,158,11,0.15); color:var(--warning);">
+                <i class="fas fa-warehouse"></i>
+            </div>
+            <div>
+                <div class="stat-pill-num" id="statDisponibles">{{ paquetes_pendientes|length }}</div>
+                <div class="stat-pill-lbl">Paquetes sin facturar en sistema</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Panel de configuración y ejecución pausada -->
+    <div class="control-panel">
+        <div class="control-row">
+            <div class="control-field">
+                <label for="estadoInicialSelect">Estado inicial de cada factura</label>
+                <select id="estadoInicialSelect" class="form-control">
+                    <option value="borrador" selected>Borrador (Editable antes de finalizar)</option>
+                    <option value="finalizada">Finalizada (Lista para cobro en Caja)</option>
+                </select>
+            </div>
+
+            <div class="control-field">
+                <label for="pausaSelect">Pausa entre clientes (anti-saturación)</label>
+                <select id="pausaSelect" class="form-control">
+                    <option value="800" selected>800 ms — Recomendado (suave)</option>
+                    <option value="1500">1.5 segundos — Ultra seguro</option>
+                    <option value="400">400 ms — Moderado</option>
+                </select>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                <button type="button" id="btnLimpiar" class="btn btn-secondary" onclick="limpiarTodo()" disabled>
+                    <i class="fas fa-trash-alt"></i> Limpiar
+                </button>
+                <button type="button" id="btnEjecutarTest" class="btn btn-warning" style="background:#f59e0b; color:white; border:none;" onclick="iniciarProcesamiento(true)" disabled>
+                    <i class="fas fa-flask"></i> Ejecutar Test (Simular)
+                </button>
+                <button type="button" id="btnAplicarReal" class="btn btn-success" style="background:#10b981; color:white; border:none;" onclick="iniciarProcesamiento(false)" disabled>
+                    <i class="fas fa-check-double"></i> Aplicar y Crear Facturas Reales
+                </button>
+                <button type="button" id="btnDetener" class="btn btn-danger" style="display:none;" onclick="solicitarDetener()">
+                    <i class="fas fa-stop-circle"></i> Detener cola
+                </button>
+            </div>
+        </div>
+
+        <!-- Barra de progreso de cola -->
+        <div id="progressBox" class="progress-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:13px;">
+                <strong id="progressLabel">Preparando cola...</strong>
+                <span id="progressCounter" style="color:var(--text-muted); font-weight:600;">0 / 0</span>
+            </div>
+            <div class="progress-track">
+                <div id="progressFill" class="progress-fill"></div>
+            </div>
+            <div id="progressSubtext" style="font-size:12px; color:var(--text-muted);"></div>
+        </div>
+
+        <div id="batchSummaryBanner" style="display:none;"></div>
+    </div>
+
+    <!-- Historial de facturas creadas en esta sesión (Modo Real) -->
+    <div id="creadasSection" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <h3 class="card-title" style="margin:0; display:flex; align-items:center; gap:8px; color:var(--success);">
+                <i class="fas fa-check-circle"></i>
+                Facturas Independientes Creadas (<span id="creadasCount">0</span>)
+            </h3>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="limpiarHistorialCreadas()">
+                <i class="fas fa-times"></i> Ocultar historial
+            </button>
+        </div>
+        <div id="creadasContainer" class="clientes-grid"></div>
+    </div>
+
+    <!-- Lista de facturas agrupadas por cliente -->
+    <div>
+        <h3 class="card-title" style="margin-bottom:14px; display:flex; align-items:center; gap:8px;">
+            <i class="fas fa-users" style="color:var(--accent);"></i>
+            Vista Previa de Facturas por Cliente
+        </h3>
+        <div id="clientesContainer" class="clientes-grid">
+            <div class="card">
+                <div class="empty-state">
+                    <i class="fas fa-barcode"></i>
+                    <p>Escanea el primer paquete o presiona <strong>"Cargar muestra para Test"</strong> para ver cómo se dividen automáticamente las facturas por cliente.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const TASA_CAMBIO = 37;
+const STORAGE_KEY = 'bjj_escaneo_masivo_v1';
+
+// Caché local de paquetes pendientes sin facturar (evita saturar el servidor al escanear rápido)
+let paquetesPendientesCache = {{ paquetes_pendientes|tojson }};
+
+// Paquetes escaneados en esta sesión: Map<paqueteId, paqueteObj>
+const scannedPackages = new Map();
+// Notas opcionales independientes por cliente: Map<clienteId, string>
+const notasPorCliente = new Map();
+// Estado de resultado por cliente tras Test o Error: Map<clienteId, resultObj>
+const estadoPorCliente = new Map();
+// Facturas reales ya creadas en esta sesión (cada una independiente)
+const facturasCreadasSesion = [];
+
+let sonidoActivo = true;
+let procesandoCola = false;
+let detenerSolicitado = false;
+let audioCtx = null;
+
+function fmtMoney(val) {
+    return Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function playBeep(tipo) {
+    if (!sonidoActivo) return;
+    try {
+        if (!audioCtx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            audioCtx = new AudioCtx();
+        }
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        if (tipo === 'ok') {
+            osc.frequency.setValueAtTime(880, now);
+            gain.gain.setValueAtTime(0.08, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+            osc.start(now);
+            osc.stop(now + 0.11);
+        } else {
+            osc.frequency.setValueAtTime(280, now);
+            gain.gain.setValueAtTime(0.09, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+            osc.start(now);
+            osc.stop(now + 0.22);
+        }
+    } catch (e) {}
+}
+
+function toggleSonido() {
+    sonidoActivo = !sonidoActivo;
+    const btn = document.getElementById('btnSonido');
+    btn.innerHTML = sonidoActivo
+        ? '<i class="fas fa-volume-up"></i> Sonido: ON'
+        : '<i class="fas fa-volume-mute"></i> Sonido: OFF';
+}
+
+function mostrarFeedback(msg, tipo = 'info') {
+    const el = document.getElementById('scanFeedback');
+    el.className = `scan-feedback ${tipo}`;
+    el.style.display = 'block';
+    const icon = tipo === 'success' ? 'check-circle'
+        : tipo === 'warning' ? 'exclamation-triangle'
+        : tipo === 'error' ? 'exclamation-circle'
+        : 'info-circle';
+    el.innerHTML = `<i class="fas fa-${icon}"></i> ${msg}`;
+}
+
+function guardarEnStorage() {
+    try {
+        const data = {
+            ids: Array.from(scannedPackages.keys()),
+            notas: Object.fromEntries(notasPorCliente.entries())
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (e) {}
+}
+
+function restaurarDeStorage() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        const byId = new Map(paquetesPendientesCache.map(p => [Number(p.id), p]));
+        if (Array.isArray(data.ids)) {
+            data.ids.forEach(id => {
+                const pkg = byId.get(Number(id));
+                if (pkg) scannedPackages.set(Number(pkg.id), pkg);
+            });
+        }
+        if (data.notas && typeof data.notas === 'object') {
+            Object.entries(data.notas).forEach(([cid, txt]) => {
+                if (txt) notasPorCliente.set(Number(cid), String(txt));
+            });
+        }
+    } catch (e) {}
+}
+
+function normalizarCod(str) {
+    return (str || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+}
+
+function matchPaqueteLocal(p, rawCode) {
+    if (!rawCode) return false;
+    const code = normalizarCod(rawCode);
+    if (!code) return false;
+
+    const variations = [code];
+    const noXu = code.replace(/xu\d+/g, '');
+    if (noXu && !variations.includes(noXu)) variations.push(noXu);
+    const noXpXu = code.replace(/x[pu]\d+/g, '');
+    if (noXpXu && !variations.includes(noXpXu)) variations.push(noXpXu);
+    const wrMatch = code.match(/wr\d+/);
+    if (wrMatch && !variations.includes(wrMatch[0])) variations.push(wrMatch[0]);
+    const xpMatch = code.match(/wr\d+xp\d+/);
+    if (xpMatch && !variations.includes(xpMatch[0])) variations.push(xpMatch[0]);
+
+    const pVals = [
+        normalizarCod(p.tracking_number),
+        normalizarCod(p.numero_seguimiento),
+        normalizarCod(p.warehouse)
+    ].filter(v => v.length > 0);
+
+    for (const v of pVals) {
+        for (const varCode of variations) {
+            if (v === varCode || v.includes(varCode) || varCode.includes(v)) {
+                return true;
+            }
+        }
+        if (v.length >= 4 && (code.includes(v) || v.includes(code))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function agregarPaqueteEscaneado(pkg) {
+    const pid = Number(pkg.id);
+    if (scannedPackages.has(pid)) {
+        playBeep('err');
+        mostrarFeedback(`El paquete <strong>${escapeHtml(pkg.nombre)}</strong> ya estaba en la lista de <strong>${escapeHtml(pkg.cliente_nombre)}</strong>.`, 'warning');
+        return false;
+    }
+    scannedPackages.set(pid, pkg);
+    // Si este cliente ya tenía un estado previo (ej. test), resetearlo para reflejar el nuevo paquete
+    estadoPorCliente.delete(Number(pkg.cliente_id));
+    guardarEnStorage();
+    playBeep('ok');
+    mostrarFeedback(
+        `Agregado: <strong>${escapeHtml(pkg.nombre)}</strong> ($${fmtMoney(pkg.costo)}) → Cliente: <strong>${escapeHtml(pkg.cliente_nombre)}</strong>`,
+        'success'
+    );
+    renderTodo();
+    return true;
+}
+
+async function procesarEscaneo() {
+    if (procesandoCola) return;
+    const input = document.getElementById('scannerInput');
+    const code = (input.value || '').trim();
+    if (!code) return;
+
+    input.value = '';
+    input.focus();
+
+    // 1. Buscar primero en caché local (instantáneo, 0 peticiones)
+    const matches = paquetesPendientesCache.filter(p => matchPaqueteLocal(p, code));
+    if (matches.length > 0) {
+        const disponible = matches.find(p => !scannedPackages.has(Number(p.id)));
+        if (disponible) {
+            agregarPaqueteEscaneado(disponible);
+            return;
+        } else {
+            playBeep('err');
+            mostrarFeedback(`El código <strong>${escapeHtml(code)}</strong> ya fue escaneado en esta lista.`, 'warning');
+            return;
+        }
+    }
+
+    // 2. Fallback al servidor (por si se registró un paquete reciente o ya está facturado)
+    mostrarFeedback(`Buscando código '${escapeHtml(code)}' en el servidor...`, 'info');
+    const excludeIds = Array.from(scannedPackages.keys()).join(',');
+    try {
+        const resp = await fetch(`/facturas/buscar-paquete?code=${encodeURIComponent(code)}&exclude_ids=${encodeURIComponent(excludeIds)}`);
+        const res = await resp.json();
+        if (res.success && res.paquete) {
+            // Añadir también a caché local si no existía
+            if (!paquetesPendientesCache.some(p => Number(p.id) === Number(res.paquete.id))) {
+                paquetesPendientesCache.unshift(res.paquete);
+            }
+            agregarPaqueteEscaneado(res.paquete);
+        } else if (res.already_scanned) {
+            playBeep('err');
+            mostrarFeedback(escapeHtml(res.error), 'warning');
+        } else {
+            playBeep('err');
+            mostrarFeedback(escapeHtml(res.error || 'No se encontró ningún paquete pendiente con ese código.'), 'error');
+        }
+    } catch (err) {
+        playBeep('err');
+        mostrarFeedback('Error de conexión al buscar el paquete.', 'error');
+        console.error(err);
+    }
+}
+
+document.getElementById('scannerInput').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        procesarEscaneo();
+    }
+});
+
+async function sincronizarPendientes() {
+    if (procesandoCola) return;
+    const btn = document.getElementById('btnSyncPendientes');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sincronizando...';
+    try {
+        const r = await fetch('/facturas/escaneo-masivo/paquetes-pendientes');
+        const res = await r.json();
+        if (res.success && Array.isArray(res.paquetes)) {
+            paquetesPendientesCache = res.paquetes;
+            // Limpiar de scannedPackages los que ya fueron facturados por otro usuario
+            const validIds = new Set(paquetesPendientesCache.map(p => Number(p.id)));
+            let removidos = 0;
+            for (const pid of Array.from(scannedPackages.keys())) {
+                if (!validIds.has(pid)) {
+                    scannedPackages.delete(pid);
+                    removidos++;
+                }
+            }
+            guardarEnStorage();
+            renderTodo();
+            mostrarFeedback(
+                `Sincronizado: ${paquetesPendientesCache.length} paquete(s) pendiente(s) disponibles.` +
+                (removidos > 0 ? ` Se quitaron ${removidos} que ya habían sido facturados.` : ''),
+                'info'
+            );
+        }
+    } catch (e) {
+        mostrarFeedback('No se pudo sincronizar la lista de paquetes pendientes.', 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-sync-alt"></i> Sincronizar Pendientes';
+    }
+}
+
+function toggleManualPicker() {
+    const box = document.getElementById('manualPickerBox');
+    const visible = box.style.display === 'block';
+    box.style.display = visible ? 'none' : 'block';
+    if (!visible) {
+        renderManualPicker();
+        document.getElementById('manualFilterInput').focus();
+    }
+}
+
+function renderManualPicker() {
+    const box = document.getElementById('manualPickerBox');
+    if (box.style.display !== 'block') return;
+    const q = (document.getElementById('manualFilterInput').value || '').trim().toLowerCase();
+    const disponibles = paquetesPendientesCache.filter(p => {
+        if (scannedPackages.has(Number(p.id))) return false;
+        if (!q) return true;
+        return (
+            (p.nombre || '').toLowerCase().includes(q) ||
+            (p.cliente_nombre || '').toLowerCase().includes(q) ||
+            (p.warehouse || '').toLowerCase().includes(q) ||
+            (p.numero_seguimiento || '').toLowerCase().includes(q) ||
+            (p.tracking_number || '').toLowerCase().includes(q)
+        );
+    });
+
+    document.getElementById('manualPickerCount').textContent = `${disponibles.length} disponible(s)`;
+    const list = document.getElementById('manualPickerList');
+    if (disponibles.length === 0) {
+        list.innerHTML = `<div style="padding:16px; text-align:center; color:var(--text-muted); font-size:13px;">No hay paquetes pendientes que coincidan.</div>`;
+        return;
+    }
+
+    list.innerHTML = disponibles.slice(0, 60).map(p => `
+        <div class="manual-picker-row">
+            <div style="flex:1; min-width:180px;">
+                <div><strong>${escapeHtml(p.nombre)}</strong> — <span style="color:var(--accent);">${escapeHtml(p.cliente_nombre)}</span></div>
+                <div style="font-size:11px; color:var(--text-muted);">
+                    ${p.tracking_number ? escapeHtml(p.tracking_number) : ''}
+                    ${p.warehouse ? ` · WR: ${escapeHtml(p.warehouse)}` : ''}
+                    ${p.numero_seguimiento ? ` · Seg: ${escapeHtml(p.numero_seguimiento)}` : ''}
+                    · ${Number(p.peso || 0).toFixed(2)} lb · <strong style="color:var(--success);">$${fmtMoney(p.costo)}</strong>
+                </div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" onclick="agregarPorId(${p.id})">
+                <i class="fas fa-plus"></i> Agregar
+            </button>
+        </div>
+    `).join('');
+}
+
+function agregarPorId(pid) {
+    if (procesandoCola) return;
+    const pkg = paquetesPendientesCache.find(p => Number(p.id) === Number(pid));
+    if (pkg) {
+        agregarPaqueteEscaneado(pkg);
+    }
+}
+
+function cargarMuestraPrueba() {
+    if (procesandoCola) return;
+    const disponibles = paquetesPendientesCache.filter(p => !scannedPackages.has(Number(p.id)));
+    if (disponibles.length === 0) {
+        mostrarFeedback('No hay paquetes pendientes sin facturar disponibles para cargar muestra de prueba.', 'warning');
+        return;
+    }
+
+    // Priorizar paquetes de distintos clientes para demostrar la división automática por cliente
+    const porCliente = new Map();
+    disponibles.forEach(p => {
+        const cid = Number(p.cliente_id);
+        if (!porCliente.has(cid)) porCliente.set(cid, []);
+        porCliente.get(cid).push(p);
+    });
+
+    const seleccionados = [];
+    const maxTotal = 8;
+    let ronda = 0;
+    while (seleccionados.length < maxTotal) {
+        let agregadoEnRonda = false;
+        for (const [, lista] of porCliente.entries()) {
+            if (ronda < lista.length && seleccionados.length < maxTotal) {
+                seleccionados.push(lista[ronda]);
+                agregadoEnRonda = true;
+            }
+        }
+        if (!agregadoEnRonda) break;
+        ronda++;
+    }
+
+    seleccionados.forEach(pkg => {
+        scannedPackages.set(Number(pkg.id), pkg);
+        estadoPorCliente.delete(Number(pkg.cliente_id));
+    });
+    guardarEnStorage();
+    renderTodo();
+    mostrarFeedback(
+        `Muestra de prueba cargada: <strong>${seleccionados.length} paquete(s)</strong> divididos automáticamente por cliente. Pulsa <strong>"Ejecutar Test (Simular)"</strong> para probar sin guardar en la base de datos.`,
+        'info'
+    );
+}
+
+function quitarPaquete(pid) {
+    if (procesandoCola) return;
+    const pkg = scannedPackages.get(Number(pid));
+    if (!pkg) return;
+    scannedPackages.delete(Number(pid));
+    estadoPorCliente.delete(Number(pkg.cliente_id));
+    guardarEnStorage();
+    renderTodo();
+}
+
+function quitarCliente(cid) {
+    if (procesandoCola) return;
+    for (const [pid, pkg] of Array.from(scannedPackages.entries())) {
+        if (Number(pkg.cliente_id) === Number(cid)) {
+            scannedPackages.delete(pid);
+        }
+    }
+    notasPorCliente.delete(Number(cid));
+    estadoPorCliente.delete(Number(cid));
+    guardarEnStorage();
+    renderTodo();
+}
+
+function limpiarTodo() {
+    if (procesandoCola) return;
+    if (scannedPackages.size > 0 && !confirm('¿Limpiar todos los paquetes escaneados de esta lista?')) return;
+    scannedPackages.clear();
+    notasPorCliente.clear();
+    estadoPorCliente.clear();
+    localStorage.removeItem(STORAGE_KEY);
+    document.getElementById('progressBox').style.display = 'none';
+    document.getElementById('batchSummaryBanner').style.display = 'none';
+    renderTodo();
+}
+
+function actualizarNotaCliente(cid, valor) {
+    if (valor && valor.trim()) {
+        notasPorCliente.set(Number(cid), valor);
+    } else {
+        notasPorCliente.delete(Number(cid));
+    }
+    guardarEnStorage();
+}
+
+function agruparPorCliente() {
+    const gruposMap = new Map();
+    for (const pkg of scannedPackages.values()) {
+        const cid = Number(pkg.cliente_id);
+        if (!gruposMap.has(cid)) {
+            gruposMap.set(cid, {
+                cliente_id: cid,
+                cliente_nombre: pkg.cliente_nombre || 'Cliente',
+                cliente_cedula: pkg.cliente_cedula || '',
+                paquetes: [],
+                total_usd: 0
+            });
+        }
+        const g = gruposMap.get(cid);
+        g.paquetes.push(pkg);
+        g.total_usd = Math.round((g.total_usd + Number(pkg.costo || 0)) * 100) / 100;
+    }
+    return Array.from(gruposMap.values());
+}
+
+function limpiarHistorialCreadas() {
+    facturasCreadasSesion.length = 0;
+    renderCreadasSesion();
+}
+
+function renderCreadasSesion() {
+    const sec = document.getElementById('creadasSection');
+    const cont = document.getElementById('creadasContainer');
+    const cnt = document.getElementById('creadasCount');
+    if (facturasCreadasSesion.length === 0) {
+        sec.style.display = 'none';
+        cont.innerHTML = '';
+        return;
+    }
+    sec.style.display = 'block';
+    cnt.textContent = facturasCreadasSesion.length;
+    cont.innerHTML = facturasCreadasSesion.map(f => `
+        <div class="cliente-batch-card status-created">
+            <div class="cliente-batch-header" style="border-bottom:none; background:rgba(16,185,129,0.06);">
+                <div style="display:flex; align-items:center; gap:12px;">
+                    <span class="status-chip created"><i class="fas fa-check-circle"></i> ${escapeHtml(f.numero)}</span>
+                    <div>
+                        <div style="font-weight:700; color:var(--text);">${escapeHtml(f.cliente_nombre)}</div>
+                        <div style="font-size:12px; color:var(--text-muted);">${f.cantidad_paquetes} paquete(s) · Estado: ${escapeHtml(f.estado)}</div>
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <div style="text-align:right;">
+                        <strong style="font-family:'Syne', sans-serif; font-size:18px; color:var(--success);">$${fmtMoney(f.total_usd)}</strong>
+                        <div style="font-size:11px; color:var(--text-muted);">C$${fmtMoney(f.total_nio)}</div>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <a href="${f.detalle_url}" target="_blank" class="btn btn-secondary btn-sm"><i class="fas fa-eye"></i> Ver</a>
+                        <a href="${f.pdf_url}" target="_blank" class="btn btn-success btn-sm"><i class="fas fa-file-pdf"></i> PDF</a>
+                        <a href="${f.whatsapp_url}" target="_blank" class="btn btn-sm" style="background:rgba(37,211,102,0.15); border:1px solid rgba(37,211,102,0.3); color:#25d366;">
+                            <i class="fab fa-whatsapp"></i> WhatsApp
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `).join('');
+}
+
+function renderTodo() {
+    const grupos = agruparPorCliente();
+    const totalPaquetes = scannedPackages.size;
+    const totalClientes = grupos.length;
+
+    document.getElementById('statPaquetes').textContent = totalPaquetes;
+    document.getElementById('statClientes').textContent = totalClientes;
+    document.getElementById('statDisponibles').textContent = paquetesPendientesCache.length;
+
+    const hayPendientesDeProcesar = grupos.length > 0;
+
+    document.getElementById('btnLimpiar').disabled = procesandoCola || totalPaquetes === 0;
+    document.getElementById('btnEjecutarTest').disabled = procesandoCola || !hayPendientesDeProcesar;
+    document.getElementById('btnAplicarReal').disabled = procesandoCola || !hayPendientesDeProcesar;
+
+    renderCreadasSesion();
+    renderManualPicker();
+
+    const container = document.getElementById('clientesContainer');
+    if (grupos.length === 0) {
+        container.innerHTML = `
+            <div class="card">
+                <div class="empty-state">
+                    <i class="fas fa-barcode"></i>
+                    <p>Escanea el primer paquete o presiona <strong>"Cargar muestra para Test"</strong> para ver cómo se dividen automáticamente las facturas por cliente.</p>
+                </div>
+            </div>`;
+        return;
+    }
+
+    container.innerHTML = grupos.map(g => {
+        const st = estadoPorCliente.get(g.cliente_id);
+        const notaVal = notasPorCliente.get(g.cliente_id) || '';
+        let cardCls = '';
+        let chipHtml = `<span class="status-chip pending"><i class="far fa-clock"></i> Lista para facturar</span>`;
+        let actionsHtml = '';
+
+        if (st) {
+            if (st.state === 'processing') {
+                cardCls = 'status-processing';
+                chipHtml = `<span class="status-chip processing"><i class="fas fa-spinner fa-spin"></i> ${escapeHtml(st.label || 'Procesando...')}</span>`;
+            } else if (st.state === 'test-ok') {
+                cardCls = 'status-test-ok';
+                chipHtml = `<span class="status-chip test-ok"><i class="fas fa-flask"></i> TEST OK · ${escapeHtml(st.numero)}</span>`;
+            } else if (st.state === 'created') {
+                cardCls = 'status-created';
+                chipHtml = `<span class="status-chip created"><i class="fas fa-check-circle"></i> Creada · ${escapeHtml(st.numero)}</span>`;
+                actionsHtml = `
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <a href="${st.detalle_url}" target="_blank" class="btn btn-secondary btn-sm"><i class="fas fa-eye"></i> Ver Factura</a>
+                        <a href="${st.pdf_url}" target="_blank" class="btn btn-success btn-sm"><i class="fas fa-file-pdf"></i> PDF</a>
+                        <a href="${st.whatsapp_url}" target="_blank" class="btn btn-sm" style="background:rgba(37,211,102,0.15); border:1px solid rgba(37,211,102,0.3); color:#25d366;">
+                            <i class="fab fa-whatsapp"></i> WhatsApp
+                        </a>
+                    </div>
+                `;
+            } else if (st.state === 'error') {
+                cardCls = 'status-error';
+                chipHtml = `<span class="status-chip error"><i class="fas fa-exclamation-circle"></i> Error</span>`;
+                actionsHtml = `<div style="font-size:12px; color:#e94560;"><strong>Detalle:</strong> ${escapeHtml(st.error)}</div>`;
+            }
+        }
+
+        const bloqueado = procesandoCola || (st && st.state === 'created');
+        const inicial = (g.cliente_nombre || '?').trim().charAt(0).toUpperCase();
+
+        const paquetesHtml = g.paquetes.map(p => `
+            <div class="pkg-row">
+                <div style="flex:1; min-width:180px;">
+                    <div style="font-weight:600; color:var(--text);">${escapeHtml(p.nombre)}</div>
+                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                        <span class="badge badge-${p.tipo_envio}" style="font-size:10px; padding:2px 7px;">
+                            ${p.tipo_envio === 'aereo' ? 'Aéreo' : 'Marítimo'}
+                        </span>
+                        ${Number(p.peso || 0).toFixed(2)} lb
+                        ${p.tracking_number ? ` · <strong>${escapeHtml(p.tracking_number)}</strong>` : ''}
+                        ${p.warehouse ? ` · WR: <strong>${escapeHtml(p.warehouse)}</strong>` : ''}
+                        ${p.numero_seguimiento ? ` · Seg: ${escapeHtml(p.numero_seguimiento)}` : ''}
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px;">
+                    <strong style="color:var(--success); font-size:14px;">$${fmtMoney(p.costo)}</strong>
+                    ${!bloqueado ? `
+                    <button type="button" class="btn btn-danger btn-sm" style="padding:4px 8px;" onclick="quitarPaquete(${p.id})" title="Quitar paquete">
+                        <i class="fas fa-times"></i>
+                    </button>` : ''}
+                </div>
+            </div>
+        `).join('');
+
+        return `
+            <div class="cliente-batch-card ${cardCls}" id="cliente_card_${g.cliente_id}">
+                <div class="cliente-batch-header">
+                    <div style="display:flex; align-items:center; gap:12px;">
+                        <div class="cliente-avatar-sm">${escapeHtml(inicial)}</div>
+                        <div>
+                            <div style="font-weight:700; font-size:16px; color:var(--text);">${escapeHtml(g.cliente_nombre)}</div>
+                            <div style="font-size:12px; color:var(--text-muted);">
+                                ${g.cliente_cedula ? `Cédula: ${escapeHtml(g.cliente_cedula)} · ` : ''}
+                                ${g.paquetes.length} paquete(s) en esta factura independiente
+                            </div>
+                        </div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                        ${chipHtml}
+                        <div style="text-align:right;">
+                            <div style="font-family:'Syne', sans-serif; font-weight:800; font-size:20px; color:var(--success);">$${fmtMoney(g.total_usd)}</div>
+                            <div style="font-size:11px; color:var(--text-muted);">C$${fmtMoney(g.total_usd * TASA_CAMBIO)}</div>
+                        </div>
+                        ${!bloqueado ? `
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="quitarCliente(${g.cliente_id})" title="Quitar este cliente del lote">
+                            <i class="fas fa-trash"></i>
+                        </button>` : ''}
+                    </div>
+                </div>
+
+                <div>${paquetesHtml}</div>
+
+                <div class="cliente-batch-footer">
+                    ${actionsHtml || `
+                    <input type="text" class="form-control" style="max-width:420px; font-size:12px; padding:7px 10px;"
+                           placeholder="Notas opcionales solo para la factura de ${escapeHtml(g.cliente_nombre)}..."
+                           value="${escapeHtml(notaVal)}"
+                           ${bloqueado ? 'disabled' : ''}
+                           oninput="actualizarNotaCliente(${g.cliente_id}, this.value)">
+                    `}
+                    <span style="font-size:11px; color:var(--text-muted);">
+                        Factura independiente #${escapeHtml(g.cliente_id)}
+                    </span>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function solicitarDetener() {
+    detenerSolicitado = true;
+    document.getElementById('btnDetener').disabled = true;
+    document.getElementById('btnDetener').innerHTML = '<i class="fas fa-spinner fa-spin"></i> Deteniendo...';
+}
+
+async function iniciarProcesamiento(modoTest) {
+    if (procesandoCola) return;
+    const grupos = agruparPorCliente().filter(g => {
+        const st = estadoPorCliente.get(g.cliente_id);
+        return !st || st.state !== 'created';
+    });
+
+    if (grupos.length === 0) {
+        mostrarFeedback('No hay clientes pendientes por procesar en la lista.', 'warning');
+        return;
+    }
+
+    const estadoInicial = document.getElementById('estadoInicialSelect').value;
+    const pausaMs = parseInt(document.getElementById('pausaSelect').value || '800', 10);
+
+    if (!modoTest) {
+        const totalPaqs = grupos.reduce((acc, g) => acc + g.paquetes.length, 0);
+        const ok = confirm(
+            `¿Confirmas generar ${grupos.length} factura(s) REAL(es) independientes (${totalPaqs} paquetes) en estado "${estadoInicial.toUpperCase()}"?\n\n` +
+            `Se crearán una por una con pausa de ${pausaMs} ms para no saturar el sistema.`
+        );
+        if (!ok) return;
+    }
+
+    procesandoCola = true;
+    detenerSolicitado = false;
+
+    document.getElementById('btnEjecutarTest').disabled = true;
+    document.getElementById('btnAplicarReal').disabled = true;
+    document.getElementById('btnLimpiar').disabled = true;
+    const btnDetener = document.getElementById('btnDetener');
+    btnDetener.style.display = 'inline-flex';
+    btnDetener.disabled = false;
+    btnDetener.innerHTML = '<i class="fas fa-stop-circle"></i> Detener cola';
+
+    const progressBox = document.getElementById('progressBox');
+    const progressFill = document.getElementById('progressFill');
+    const progressLabel = document.getElementById('progressLabel');
+    const progressCounter = document.getElementById('progressCounter');
+    const progressSubtext = document.getElementById('progressSubtext');
+    const summaryBanner = document.getElementById('batchSummaryBanner');
+
+    progressBox.style.display = 'block';
+    summaryBanner.style.display = 'none';
+    progressFill.className = `progress-fill ${modoTest ? 'test-mode' : 'real-mode'}`;
+    progressFill.style.width = '0%';
+
+    const csrfToken = document.getElementById('csrfTokenInput').value;
+    let exitosos = 0;
+    let errores = 0;
+    const idsFacturadosReales = new Set();
+
+    for (let i = 0; i < grupos.length; i++) {
+        if (detenerSolicitado) break;
+
+        const g = grupos[i];
+        progressLabel.innerHTML = modoTest
+            ? `<i class="fas fa-flask" style="color:#d97706;"></i> Simulando (Test) factura para ${escapeHtml(g.cliente_nombre)}...`
+            : `<i class="fas fa-cog fa-spin" style="color:#10b981;"></i> Creando factura real para ${escapeHtml(g.cliente_nombre)}...`;
+        progressCounter.textContent = `${i + 1} / ${grupos.length}`;
+        progressSubtext.textContent = `${g.paquetes.length} paquete(s) · Pausa entre clientes: ${pausaMs} ms`;
+
+        estadoPorCliente.set(g.cliente_id, {
+            state: 'processing',
+            label: modoTest ? 'Simulando Test...' : 'Generando factura...'
+        });
+        renderTodo();
+
+        try {
+            const resp = await fetch('/facturas/escaneo-masivo/procesar-cliente', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken
+                },
+                body: JSON.stringify({
+                    cliente_id: g.cliente_id,
+                    paquete_ids: g.paquetes.map(p => Number(p.id)),
+                    notas: notasPorCliente.get(g.cliente_id) || '',
+                    estado_inicial: estadoInicial,
+                    modo_test: modoTest,
+                    indice_lote: i + 1
+                })
+            });
+
+            const res = await resp.json();
+            if (res.success) {
+                exitosos++;
+                if (modoTest) {
+                    estadoPorCliente.set(g.cliente_id, {
+                        state: 'test-ok',
+                        numero: res.numero,
+                        total_usd: res.total_usd
+                    });
+                } else {
+                    facturasCreadasSesion.unshift({
+                        factura_id: res.factura_id,
+                        cliente_id: res.cliente_id,
+                        cliente_nombre: res.cliente_nombre,
+                        numero: res.numero,
+                        estado: res.estado,
+                        cantidad_paquetes: res.cantidad_paquetes,
+                        total_usd: res.total_usd,
+                        total_nio: res.total_nio,
+                        detalle_url: res.detalle_url,
+                        pdf_url: res.pdf_url,
+                        whatsapp_url: res.whatsapp_url
+                    });
+                    g.paquetes.forEach(p => {
+                        const pid = Number(p.id);
+                        idsFacturadosReales.add(pid);
+                        scannedPackages.delete(pid);
+                    });
+                    paquetesPendientesCache = paquetesPendientesCache.filter(p => !idsFacturadosReales.has(Number(p.id)));
+                    notasPorCliente.delete(g.cliente_id);
+                    estadoPorCliente.delete(g.cliente_id);
+                    guardarEnStorage();
+                }
+            } else {
+                errores++;
+                estadoPorCliente.set(g.cliente_id, {
+                    state: 'error',
+                    error: res.error || 'Error desconocido al procesar cliente.'
+                });
+            }
+        } catch (err) {
+            errores++;
+            estadoPorCliente.set(g.cliente_id, {
+                state: 'error',
+                error: 'Error de conexión con el servidor.'
+            });
+            console.error(err);
+        }
+
+        const pct = Math.round(((i + 1) / grupos.length) * 100);
+        progressFill.style.width = `${pct}%`;
+        renderTodo();
+
+        // Pausa controlada entre clientes para no saturar servidor/BD
+        if (i < grupos.length - 1 && !detenerSolicitado) {
+            await sleep(pausaMs);
+        }
+    }
+
+    // Si fue modo real, sacar los paquetes ya facturados del caché local y de localStorage
+    if (!modoTest && idsFacturadosReales.size > 0) {
+        paquetesPendientesCache = paquetesPendientesCache.filter(p => !idsFacturadosReales.has(Number(p.id)));
+        // Actualizar localStorage manteniendo solo los que no fueron creados aún (si hubo error o pausa)
+        try {
+            const restantesIds = Array.from(scannedPackages.keys()).filter(pid => !idsFacturadosReales.has(pid));
+            if (restantesIds.length === 0) {
+                localStorage.removeItem(STORAGE_KEY);
+            } else {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                    ids: restantesIds,
+                    notas: Object.fromEntries(notasPorCliente.entries())
+                }));
+            }
+        } catch (e) {}
+    }
+
+    procesandoCola = false;
+    btnDetener.style.display = 'none';
+
+    const detenidoMsg = detenerSolicitado ? ' (detenido manualmente)' : '';
+    if (modoTest) {
+        progressLabel.innerHTML = `<i class="fas fa-flask" style="color:#d97706;"></i> Simulación Test finalizada${detenidoMsg}`;
+        progressSubtext.textContent = 'No se creó ni modificó ningún registro en la base de datos.';
+        summaryBanner.style.display = 'block';
+        summaryBanner.innerHTML = `
+            <div class="alert ${errores === 0 ? 'alert-warning' : 'alert-error'}" style="margin-bottom:0; justify-content:space-between; flex-wrap:wrap;">
+                <div>
+                    <i class="fas fa-flask"></i>
+                    <strong>Resultado del Test (0 cambios en BD):</strong>
+                    ${exitosos} factura(s) validada(s) correctamente${errores > 0 ? `, ${errores} con error` : ''}.
+                    ${errores === 0 ? 'Todo está listo: cuando quieras puedes pulsar <strong>"Aplicar y Crear Facturas Reales"</strong>.' : 'Revisa los clientes marcados en rojo antes de aplicar.'}
+                </div>
+            </div>`;
+    } else {
+        progressLabel.innerHTML = `<i class="fas fa-check-circle" style="color:#10b981;"></i> Facturación real finalizada${detenidoMsg}`;
+        progressSubtext.textContent = 'Cada cliente recibió su factura independiente.';
+        summaryBanner.style.display = 'block';
+        summaryBanner.innerHTML = `
+            <div class="alert ${errores === 0 ? 'alert-success' : 'alert-warning'}" style="margin-bottom:0; justify-content:space-between; flex-wrap:wrap;">
+                <div>
+                    <i class="fas fa-check-circle"></i>
+                    <strong>Proceso completado:</strong>
+                    Se crearon <strong>${exitosos}</strong> factura(s) independiente(s)${errores > 0 ? ` (${errores} con error)` : ''}.
+                    Puedes abrir, imprimir PDF o enviar por WhatsApp cada factura desde su tarjeta abajo.
+                </div>
+                <a href="{{ url_for('facturas.index') }}" class="btn btn-primary btn-sm">Ir al listado de Facturas</a>
+            </div>`;
+    }
+
+    renderTodo();
+}
+
+// Inicializar restaurando paquetes guardados en localStorage
+restaurarDeStorage();
+renderTodo();
+</script>
+{% endblock %}
