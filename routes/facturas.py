@@ -457,7 +457,7 @@ def escaneo_masivo_pendientes():
 @facturas_bp.route('/escaneo-masivo/procesar-cliente', methods=['POST'])
 @login_required
 def escaneo_masivo_procesar_cliente():
-    from models import TASA_CAMBIO, RegistroActividad, get_local_now
+    from models import TASA_CAMBIO, RegistroActividad
     import re
     import urllib.parse
 
@@ -482,21 +482,11 @@ def escaneo_masivo_procesar_cliente():
     if not paquete_ids:
         return jsonify({"success": False, "error": "No se proporcionaron paquetes para este cliente."}), 400
 
-    modo_test_raw = data.get('modo_test', True)
-    if isinstance(modo_test_raw, bool):
-        modo_test = modo_test_raw
-    else:
-        modo_test = str(modo_test_raw).strip().lower() in ('1', 'true', 'yes', 'si', 'on')
-
     estado_inicial = str(data.get('estado_inicial', 'borrador')).strip().lower()
     if estado_inicial not in ('borrador', 'finalizada'):
         estado_inicial = 'borrador'
 
     notas = str(data.get('notas', '') or '').strip()
-    try:
-        indice_lote = int(data.get('indice_lote', 1))
-    except (TypeError, ValueError):
-        indice_lote = 1
 
     cliente = Cliente.query.get(cliente_id)
     if not cliente:
@@ -528,27 +518,7 @@ def escaneo_masivo_procesar_cliente():
             "error": f"Ya fueron facturados previamente: {', '.join(ya_facturados)}."
         }), 409
 
-    total_usd = round(sum(float(p.costo or 0.0) for p in paquetes_db), 2)
-    total_nio = round(total_usd * TASA_CAMBIO, 2)
-
-    # MODO TEST: Solo valida en BD y simula sin escribir ni modificar ningún registro
-    if modo_test:
-        numero_simulado = f"TEST-FAC-{get_local_now().year}-{indice_lote:05d}"
-        return jsonify({
-            "success": True,
-            "modo_test": True,
-            "cliente_id": cliente.id,
-            "cliente_nombre": cliente.nombre_completo,
-            "numero": numero_simulado,
-            "estado": estado_inicial,
-            "cantidad_paquetes": len(paquetes_db),
-            "paquete_ids": [p.id for p in paquetes_db],
-            "total_usd": total_usd,
-            "total_nio": total_nio,
-            "message": f"[TEST OK] Se crearía {numero_simulado} para {cliente.nombre_completo} ({len(paquetes_db)} paq.) por ${total_usd:,.2f}."
-        })
-
-    # MODO REAL: Crear factura independiente únicamente para este cliente
+    # Crear factura independiente únicamente para este cliente
     try:
         factura = Factura(
             numero=Factura.generar_numero(),
@@ -585,7 +555,6 @@ def escaneo_masivo_procesar_cliente():
 
         return jsonify({
             "success": True,
-            "modo_test": False,
             "factura_id": factura.id,
             "cliente_id": cliente.id,
             "cliente_nombre": cliente.nombre_completo,
