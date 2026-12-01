@@ -82,31 +82,57 @@
     flex-shrink: 0;
 }
 
-/* Panel de efectivo en el modal */
-.efectivo-box {
+/* Bloques independientes por factura en el modal */
+.pago-item-card {
     background: var(--surface2);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
+}
+.pago-item-card:last-child {
+    margin-bottom: 0;
+}
+.pago-item-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+}
+.pago-item-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+@media (max-width: 560px) {
+    .pago-item-grid { grid-template-columns: 1fr; }
+}
+.efectivo-subbox {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
 }
 .moneda-toggle {
     display: inline-flex;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     overflow: hidden;
-    background: var(--surface);
+    background: var(--surface2);
 }
 .moneda-btn {
     border: none;
     background: transparent;
     color: var(--text-muted);
-    padding: 5px 12px;
-    font-size: 12px;
+    padding: 4px 10px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
     font-family: 'Outfit', sans-serif;
-    transition: all 0.15s ease;
 }
 .moneda-btn.active {
     background: var(--accent);
@@ -119,16 +145,16 @@
 }
 .efectivo-prefix {
     font-weight: 700;
-    font-size: 15px;
+    font-size: 14px;
     color: var(--accent);
-    min-width: 26px;
+    min-width: 24px;
     text-align: center;
 }
 .efectivo-resumen {
-    margin-top: 12px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    font-size: 13px;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
     display: none;
 }
 .efectivo-resumen.ok {
@@ -141,23 +167,17 @@
     border: 1px solid rgba(233, 69, 96, 0.35);
     color: #e94560;
 }
-.modal-facturas-chips {
+.quick-apply-bar {
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
-    gap: 6px;
-    margin-top: 8px;
-    max-height: 76px;
-    overflow-y: auto;
-}
-.modal-factura-chip {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 2px 8px;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    border-radius: 8px;
+    background: rgba(61, 91, 160, 0.08);
+    border: 1px solid rgba(61, 91, 160, 0.25);
     font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
 }
 </style>
 {% endblock %}
@@ -217,67 +237,38 @@
 
 </div>
 
-<!-- Modal de Pago (1 o múltiples facturas) -->
+<!-- Modal de Pago (cada factura independiente) -->
 <div id="modalPago" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); z-index:9999; justify-content:center; align-items:center; padding:16px;">
-    <div style="background:var(--surface); padding:24px; border-radius:12px; max-width:460px; width:100%; max-height:92vh; overflow-y:auto; position:relative; box-shadow: 0 10px 25px rgba(0,0,0,0.25);">
+    <div id="modalPagoDialog" style="background:var(--surface); padding:24px; border-radius:12px; max-width:480px; width:100%; max-height:92vh; overflow-y:auto; position:relative; box-shadow: 0 10px 25px rgba(0,0,0,0.25);">
         <button type="button" onclick="cerrarModal()" style="position:absolute; top:16px; right:16px; background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-muted);"><i class="fas fa-times"></i></button>
 
-        <h3 id="modalTitulo" style="font-family:'Syne', sans-serif; color:var(--accent); margin-bottom:16px; font-size: 20px;">
+        <h3 id="modalTitulo" style="font-family:'Syne', sans-serif; color:var(--accent); margin-bottom:6px; font-size: 20px;">
             <i class="fas fa-money-bill-wave"></i> Procesar Pago
         </h3>
+        <p id="modalSubtitulo" style="font-size:12px; color:var(--text-muted); margin-bottom:16px;"></p>
 
-        <div style="background:var(--surface2); padding:16px; border-radius:10px; margin-bottom:18px; text-align:center;">
-            <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.6px;">Total a Cobrar</div>
-            <div id="modalTotal" style="font-family:'Syne', sans-serif; font-size:32px; font-weight:800; color:var(--success); margin-top:4px;">$0.00</div>
-            <div id="modalTotalCordobas" style="font-size:14px; font-weight:600; color:var(--text-muted);">C$0.00</div>
-            <div id="modalFacturaChips" class="modal-facturas-chips"></div>
+        <div id="quickApplyBarCaja" class="quick-apply-bar" style="display:none;">
+            <span style="font-weight:600; color:var(--text);"><i class="fas fa-bolt" style="color:var(--accent);"></i> Atajo:</span>
+            <select id="quickMetodoCaja" class="form-control" style="width:auto; padding:5px 10px; font-size:12px;">
+                <option value="Efectivo">Efectivo</option>
+                <option value="Tarjeta">Tarjeta</option>
+                <option value="Transferencia">Transferencia</option>
+                <option value="Link de Pago">Link de Pago</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="aplicarMetodoATodasCaja()">Aplicar método a todas</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="aplicarExactoATodasCaja()">Efectivo exacto a todas</button>
         </div>
 
         <form id="formPago" onsubmit="procesarPago(event)">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div id="listaPagosModal" style="margin-bottom:18px;"></div>
 
-            <div class="form-group" style="margin-bottom:14px;">
-                <label>Método de Pago</label>
-                <select id="metodoPagoSelect" class="form-control" onchange="onMetodoPagoChange()" required>
-                    <option value="Efectivo">Efectivo</option>
-                    <option value="Tarjeta">Tarjeta</option>
-                    <option value="Transferencia">Transferencia</option>
-                    <option value="Link de Pago">Link de Pago</option>
-                </select>
+            <div style="display:flex; gap:10px;">
+                <button type="button" class="btn btn-secondary" onclick="cerrarModal()" style="flex:1; justify-content:center;">Cancelar</button>
+                <button type="submit" class="btn btn-primary" style="flex:2; justify-content:center; padding:12px; font-size:15px;" id="btnProcesar">
+                    <i class="fas fa-check-circle"></i> Confirmar Pago
+                </button>
             </div>
-
-            <!-- Sección de Efectivo -->
-            <div id="seccionEfectivo" class="efectivo-box">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
-                    <label for="montoRecibidoInput" style="margin:0; font-weight:600; color:var(--text);">
-                        <i class="fas fa-coins" style="color:var(--success);"></i> ¿Con cuánto paga el cliente?
-                    </label>
-                    <div class="moneda-toggle">
-                        <button type="button" id="btnMonedaUSD" class="moneda-btn active" onclick="cambiarMoneda('USD')">$ USD</button>
-                        <button type="button" id="btnMonedaNIO" class="moneda-btn" onclick="cambiarMoneda('NIO')">C$ NIO</button>
-                    </div>
-                </div>
-
-                <div class="efectivo-input-wrap">
-                    <span id="efectivoPrefijo" class="efectivo-prefix">$</span>
-                    <input type="number" id="montoRecibidoInput" class="form-control" step="0.01" min="0"
-                           placeholder="Ej. 50.00" oninput="calcularCambioCaja()">
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="ponerMontoExacto()" style="white-space:nowrap;">
-                        Exacto
-                    </button>
-                </div>
-
-                <div id="resumenEfectivo" class="efectivo-resumen"></div>
-            </div>
-
-            <div class="form-group" style="margin-bottom:18px;">
-                <label>Referencia (Opcional)</label>
-                <input type="text" id="referenciaInput" class="form-control" placeholder="Ej. Número de voucher o transferencia">
-            </div>
-
-            <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center; padding:12px; font-size:16px;" id="btnProcesar">
-                <i class="fas fa-check-circle"></i> Confirmar Pago
-            </button>
         </form>
     </div>
 </div>
@@ -293,10 +284,9 @@ let facturasActuales = [];
 let seleccionadasIds = new Set();
 let ultimaConsulta = null;
 
-// Estado del modal de pago
+// Estado independiente por factura dentro del modal
 let modalFacturas = [];
-let modalTotalUSD = 0;
-let monedaPagoActual = 'USD';
+const modalMonedas = {}; // facturaId -> 'USD' | 'NIO'
 
 function fmtMoney(val) {
     return Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -326,7 +316,6 @@ $(document).ready(function() {
         }
     });
 
-    // Auto-cargar si viene cliente_id en la URL
     const initialCid = $('#clienteSelect').val();
     if (initialCid) {
         buscarFacturas(`cliente_id=${initialCid}`);
@@ -394,14 +383,9 @@ function renderFacturas(facturas) {
                 </label>
                 <span id="contadorSeleccion" style="font-size:13px; color:var(--text-muted);">0 seleccionadas</span>
             </div>
-            <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-                <div style="text-align:right;">
-                    <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Total Seleccionado</div>
-                    <div id="totalSeleccionadoUSD" style="font-family:'Syne', sans-serif; font-weight:800; font-size:18px; color:var(--success);">$0.00</div>
-                    <div id="totalSeleccionadoNIO" style="font-size:12px; color:var(--text-muted);">C$0.00</div>
-                </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                 <button type="button" id="btnCobrarMultiples" class="btn btn-primary" onclick="abrirModalPagoMultiple()" disabled>
-                    <i class="fas fa-layer-group"></i> Cobrar Seleccionadas
+                    <i class="fas fa-check-double"></i> Cobrar Seleccionadas
                 </button>
             </div>
         </div>
@@ -495,31 +479,19 @@ function toggleSeleccionarTodas(checked) {
 
 function actualizarResumenSeleccion() {
     const count = seleccionadasIds.size;
-    let total = 0;
-    facturasActuales.forEach(f => {
-        if (seleccionadasIds.has(f.id)) total += Number(f.total || 0);
-    });
-    total = Math.round(total * 100) / 100;
-
     const toolbar = document.getElementById('bulkToolbar');
     const contador = document.getElementById('contadorSeleccion');
-    const totalUSD = document.getElementById('totalSeleccionadoUSD');
-    const totalNIO = document.getElementById('totalSeleccionadoNIO');
     const btn = document.getElementById('btnCobrarMultiples');
     const chkTodas = document.getElementById('checkTodasCaja');
 
-    if (contador) contador.textContent = count === 1 ? '1 seleccionada' : `${count} seleccionadas`;
-    if (totalUSD) totalUSD.textContent = `$${fmtMoney(total)}`;
-    if (totalNIO) totalNIO.textContent = `C$${fmtMoney(total * TASA_CAMBIO)}`;
+    if (contador) contador.textContent = count === 1 ? '1 factura seleccionada' : `${count} facturas seleccionadas`;
     if (btn) {
         btn.disabled = count === 0;
         btn.innerHTML = count > 0
-            ? `<i class="fas fa-layer-group"></i> Cobrar Seleccionadas (${count})`
-            : `<i class="fas fa-layer-group"></i> Cobrar Seleccionadas`;
+            ? `<i class="fas fa-check-double"></i> Cobrar Seleccionadas (${count})`
+            : `<i class="fas fa-check-double"></i> Cobrar Seleccionadas`;
     }
-    if (toolbar) {
-        toolbar.classList.toggle('has-selection', count > 0);
-    }
+    if (toolbar) toolbar.classList.toggle('has-selection', count > 0);
     if (chkTodas) {
         chkTodas.checked = facturasActuales.length > 0 && count === facturasActuales.length;
         chkTodas.indeterminate = count > 0 && count < facturasActuales.length;
@@ -540,183 +512,278 @@ function abrirModalPagoMultiple() {
 
 function abrirModalConFacturas(lista) {
     modalFacturas = lista;
-    modalTotalUSD = Math.round(lista.reduce((acc, f) => acc + Number(f.total || 0), 0) * 100) / 100;
+    const esMultiple = lista.length > 1;
 
-    const titulo = document.getElementById('modalTitulo');
-    if (lista.length > 1) {
-        titulo.innerHTML = `<i class="fas fa-layer-group"></i> Cobro Múltiple (${lista.length} facturas)`;
-    } else {
-        titulo.innerHTML = `<i class="fas fa-money-bill-wave"></i> Procesar Pago`;
-    }
+    document.getElementById('modalPagoDialog').style.maxWidth = esMultiple ? '660px' : '460px';
+    document.getElementById('modalTitulo').innerHTML = esMultiple
+        ? `<i class="fas fa-check-double"></i> Cobrar ${lista.length} Facturas`
+        : `<i class="fas fa-money-bill-wave"></i> Procesar Pago`;
+    document.getElementById('modalSubtitulo').textContent = esMultiple
+        ? 'Cada factura se registra con su propio pago independiente, método y efectivo recibido.'
+        : 'Registra el método de pago y, si es efectivo, el monto con el que paga el cliente.';
 
-    document.getElementById('modalTotal').innerText = `$${fmtMoney(modalTotalUSD)}`;
-    document.getElementById('modalTotalCordobas').innerText = `C$${fmtMoney(modalTotalUSD * TASA_CAMBIO)}`;
+    document.getElementById('quickApplyBarCaja').style.display = esMultiple ? 'flex' : 'none';
+    document.getElementById('btnProcesar').innerHTML = esMultiple
+        ? `<i class="fas fa-check-circle"></i> Confirmar ${lista.length} Pagos`
+        : `<i class="fas fa-check-circle"></i> Confirmar Pago`;
 
-    const chips = document.getElementById('modalFacturaChips');
-    chips.innerHTML = lista.map(f =>
-        `<span class="modal-factura-chip">${escapeHtml(f.numero)} · $${fmtMoney(f.total)}</span>`
-    ).join('');
+    const contenedor = document.getElementById('listaPagosModal');
+    contenedor.innerHTML = lista.map(f => {
+        modalMonedas[f.id] = 'USD';
+        const totalUSD = Number(f.total || 0);
+        const totalNIO = totalUSD * TASA_CAMBIO;
+        const placeholderUSD = fmtMoney(Math.ceil(totalUSD / 10) * 10 || 20);
 
-    document.getElementById('metodoPagoSelect').value = 'Efectivo';
-    document.getElementById('referenciaInput').value = '';
-    document.getElementById('montoRecibidoInput').value = '';
-    cambiarMoneda('USD');
-    onMetodoPagoChange();
+        return `
+            <div class="pago-item-card" data-factura-id="${f.id}">
+                <div class="pago-item-header">
+                    <div>
+                        <div style="font-weight:700; color:var(--accent); font-size:15px;">${escapeHtml(f.numero)}</div>
+                        <div style="font-size:13px; color:var(--text);">${escapeHtml(f.cliente_nombre)}</div>
+                    </div>
+                    <div style="text-align:right;">
+                        <div style="font-family:'Syne', sans-serif; font-weight:800; font-size:20px; color:var(--success);">$${fmtMoney(totalUSD)}</div>
+                        <div style="font-size:12px; color:var(--text-muted);">C$${fmtMoney(totalNIO)}</div>
+                    </div>
+                </div>
 
+                <div class="pago-item-grid">
+                    <div>
+                        <label style="font-size:12px; margin-bottom:4px;">Método de Pago</label>
+                        <select id="caja_metodo_${f.id}" class="form-control" style="font-size:13px; padding:8px 10px;" onchange="onMetodoItemCaja(${f.id})">
+                            <option value="Efectivo">Efectivo</option>
+                            <option value="Tarjeta">Tarjeta</option>
+                            <option value="Transferencia">Transferencia</option>
+                            <option value="Link de Pago">Link de Pago</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:12px; margin-bottom:4px;">Referencia (Opcional)</label>
+                        <input type="text" id="caja_ref_${f.id}" class="form-control" style="font-size:13px; padding:8px 10px;" placeholder="Voucher / Transferencia">
+                    </div>
+                </div>
+
+                <div id="caja_ef_box_${f.id}" class="efectivo-subbox">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+                        <label for="caja_monto_${f.id}" style="margin:0; font-size:12px; font-weight:600; color:var(--text);">
+                            <i class="fas fa-coins" style="color:var(--success);"></i> ¿Con cuánto paga este cliente?
+                        </label>
+                        <div class="moneda-toggle">
+                            <button type="button" id="caja_usd_${f.id}" class="moneda-btn active" onclick="cambiarMonedaItemCaja(${f.id}, 'USD')">$ USD</button>
+                            <button type="button" id="caja_nio_${f.id}" class="moneda-btn" onclick="cambiarMonedaItemCaja(${f.id}, 'NIO')">C$ NIO</button>
+                        </div>
+                    </div>
+                    <div class="efectivo-input-wrap">
+                        <span id="caja_prefijo_${f.id}" class="efectivo-prefix">$</span>
+                        <input type="number" id="caja_monto_${f.id}" class="form-control" step="0.01" min="0"
+                               style="font-size:13px; padding:8px 10px;"
+                               placeholder="Ej. ${placeholderUSD}"
+                               oninput="calcularCambioItemCaja(${f.id})">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="ponerExactoItemCaja(${f.id})" style="white-space:nowrap;">Exacto</button>
+                    </div>
+                    <div id="caja_resumen_${f.id}" class="efectivo-resumen"></div>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    validarTodosItemsCaja();
     document.getElementById('modalPago').style.display = 'flex';
-    setTimeout(() => document.getElementById('montoRecibidoInput').focus(), 80);
+    if (lista.length === 1) {
+        setTimeout(() => document.getElementById(`caja_monto_${lista[0].id}`)?.focus(), 80);
+    }
 }
 
 function cerrarModal() {
     document.getElementById('modalPago').style.display = 'none';
 }
 
-function onMetodoPagoChange() {
-    const metodo = document.getElementById('metodoPagoSelect').value;
-    const seccion = document.getElementById('seccionEfectivo');
-    const btn = document.getElementById('btnProcesar');
+function aplicarMetodoATodasCaja() {
+    const metodo = document.getElementById('quickMetodoCaja').value;
+    modalFacturas.forEach(f => {
+        const sel = document.getElementById(`caja_metodo_${f.id}`);
+        if (sel) {
+            sel.value = metodo;
+            onMetodoItemCaja(f.id);
+        }
+    });
+}
+
+function aplicarExactoATodasCaja() {
+    modalFacturas.forEach(f => {
+        const sel = document.getElementById(`caja_metodo_${f.id}`);
+        if (sel) {
+            sel.value = 'Efectivo';
+            onMetodoItemCaja(f.id);
+        }
+        ponerExactoItemCaja(f.id);
+    });
+}
+
+function onMetodoItemCaja(fid) {
+    const metodo = document.getElementById(`caja_metodo_${fid}`).value;
+    const box = document.getElementById(`caja_ef_box_${fid}`);
     if (metodo === 'Efectivo') {
-        seccion.style.display = 'block';
-        calcularCambioCaja();
+        box.style.display = 'block';
+        calcularCambioItemCaja(fid);
     } else {
-        seccion.style.display = 'none';
-        btn.disabled = false;
-    }
-}
-
-function cambiarMoneda(moneda) {
-    monedaPagoActual = moneda;
-    document.getElementById('btnMonedaUSD').classList.toggle('active', moneda === 'USD');
-    document.getElementById('btnMonedaNIO').classList.toggle('active', moneda === 'NIO');
-    document.getElementById('efectivoPrefijo').textContent = moneda === 'NIO' ? 'C$' : '$';
-    document.getElementById('montoRecibidoInput').placeholder = moneda === 'NIO'
-        ? `Ej. ${fmtMoney(Math.ceil((modalTotalUSD * TASA_CAMBIO) / 100) * 100)}`
-        : `Ej. ${fmtMoney(Math.ceil(modalTotalUSD / 10) * 10 || 20)}`;
-    calcularCambioCaja();
-}
-
-function ponerMontoExacto() {
-    const input = document.getElementById('montoRecibidoInput');
-    const val = monedaPagoActual === 'NIO'
-        ? (modalTotalUSD * TASA_CAMBIO).toFixed(2)
-        : modalTotalUSD.toFixed(2);
-    input.value = val;
-    calcularCambioCaja();
-}
-
-function calcularCambioCaja() {
-    const raw = document.getElementById('montoRecibidoInput').value;
-    const box = document.getElementById('resumenEfectivo');
-    const btn = document.getElementById('btnProcesar');
-
-    if (raw === '' || raw === null) {
         box.style.display = 'none';
-        box.className = 'efectivo-resumen';
-        box.innerHTML = '';
-        btn.disabled = false;
-        return;
+        document.getElementById(`caja_monto_${fid}`).value = '';
+        const res = document.getElementById(`caja_resumen_${fid}`);
+        res.style.display = 'none';
+        res.innerHTML = '';
+        validarTodosItemsCaja();
     }
+}
 
+function cambiarMonedaItemCaja(fid, moneda) {
+    modalMonedas[fid] = moneda;
+    const f = modalFacturas.find(item => item.id === fid);
+    const totalUSD = f ? Number(f.total || 0) : 0;
+
+    document.getElementById(`caja_usd_${fid}`).classList.toggle('active', moneda === 'USD');
+    document.getElementById(`caja_nio_${fid}`).classList.toggle('active', moneda === 'NIO');
+    document.getElementById(`caja_prefijo_${fid}`).textContent = moneda === 'NIO' ? 'C$' : '$';
+    document.getElementById(`caja_monto_${fid}`).placeholder = moneda === 'NIO'
+        ? `Ej. ${fmtMoney(Math.ceil((totalUSD * TASA_CAMBIO) / 100) * 100)}`
+        : `Ej. ${fmtMoney(Math.ceil(totalUSD / 10) * 10 || 20)}`;
+    calcularCambioItemCaja(fid);
+}
+
+function ponerExactoItemCaja(fid) {
+    const f = modalFacturas.find(item => item.id === fid);
+    if (!f) return;
+    const totalUSD = Number(f.total || 0);
+    const moneda = modalMonedas[fid] || 'USD';
+    document.getElementById(`caja_monto_${fid}`).value = moneda === 'NIO'
+        ? (totalUSD * TASA_CAMBIO).toFixed(2)
+        : totalUSD.toFixed(2);
+    calcularCambioItemCaja(fid);
+}
+
+function evaluarEfectivoItem(totalUSD, moneda, raw) {
+    if (raw === '' || raw === null || raw === undefined) {
+        return { valid: true, html: '', status: '' };
+    }
     const recibido = parseFloat(raw);
     if (isNaN(recibido) || recibido <= 0) {
-        box.style.display = 'block';
-        box.className = 'efectivo-resumen faltante';
-        box.innerHTML = `<i class="fas fa-exclamation-triangle"></i> Ingresa un monto válido mayor a 0.`;
-        btn.disabled = true;
-        return;
+        return {
+            valid: false,
+            status: 'faltante',
+            html: `<i class="fas fa-exclamation-triangle"></i> Ingresa un monto válido mayor a 0.`
+        };
     }
 
-    const totalNIO = Math.round(modalTotalUSD * TASA_CAMBIO * 100) / 100;
-
-    if (monedaPagoActual === 'USD') {
-        if (recibido + 0.009 < modalTotalUSD) {
-            const faltaUSD = Math.max(0, modalTotalUSD - recibido);
-            box.style.display = 'block';
-            box.className = 'efectivo-resumen faltante';
-            box.innerHTML = `
-                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span>Pagó con:</span><strong>$${fmtMoney(recibido)}</strong>
-                </div>
-                <div style="display:flex; justify-content:space-between;">
-                    <span><i class="fas fa-exclamation-circle"></i> Falta:</span>
-                    <strong>$${fmtMoney(faltaUSD)} (C$${fmtMoney(faltaUSD * TASA_CAMBIO)})</strong>
-                </div>
-            `;
-            btn.disabled = true;
-        } else {
-            const vueltoUSD = Math.max(0, Math.round((recibido - modalTotalUSD) * 100) / 100);
-            const vueltoNIO = Math.round(vueltoUSD * TASA_CAMBIO * 100) / 100;
-            box.style.display = 'block';
-            box.className = 'efectivo-resumen ok';
-            box.innerHTML = `
-                <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-                    <span style="color:var(--text-muted);">Cliente paga con:</span>
-                    <strong style="color:var(--text); font-size:15px;">$${fmtMoney(recibido)}</strong>
-                </div>
-                <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(16,185,129,0.25); padding-top:6px;">
-                    <span style="color:var(--success); font-weight:600;">Vuelto / Cambio:</span>
-                    <strong style="color:var(--success); font-size:15px;">$${fmtMoney(vueltoUSD)} <span style="font-size:12px; font-weight:500;">(C$${fmtMoney(vueltoNIO)})</span></strong>
-                </div>
-            `;
-            btn.disabled = false;
+    const totalNIO = Math.round(totalUSD * TASA_CAMBIO * 100) / 100;
+    if (moneda === 'USD') {
+        if (recibido + 0.009 < totalUSD) {
+            const falta = Math.max(0, totalUSD - recibido);
+            return {
+                valid: false,
+                status: 'faltante',
+                html: `<div style="display:flex; justify-content:space-between;"><span>Pagó con: <strong>$${fmtMoney(recibido)}</strong></span><span><i class="fas fa-exclamation-circle"></i> Falta: <strong>$${fmtMoney(falta)}</strong></span></div>`
+            };
         }
+        const vueltoUSD = Math.max(0, Math.round((recibido - totalUSD) * 100) / 100);
+        const vueltoNIO = Math.round(vueltoUSD * TASA_CAMBIO * 100) / 100;
+        return {
+            valid: true,
+            status: 'ok',
+            html: `
+                <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <span>Cliente paga con: <strong style="color:var(--text);">$${fmtMoney(recibido)}</strong></span>
+                    <span style="color:var(--success);">Vuelto: <strong>$${fmtMoney(vueltoUSD)}</strong> (C$${fmtMoney(vueltoNIO)})</span>
+                </div>`
+        };
     } else {
         const equivUSD = recibido / TASA_CAMBIO;
         if (recibido + 0.5 < totalNIO) {
             const faltaNIO = Math.max(0, totalNIO - recibido);
-            box.style.display = 'block';
-            box.className = 'efectivo-resumen faltante';
-            box.innerHTML = `
-                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span>Pagó con:</span><strong>C$${fmtMoney(recibido)} (≈ $${fmtMoney(equivUSD)})</strong>
-                </div>
-                <div style="display:flex; justify-content:space-between;">
-                    <span><i class="fas fa-exclamation-circle"></i> Falta:</span>
-                    <strong>C$${fmtMoney(faltaNIO)} ($${fmtMoney(faltaNIO / TASA_CAMBIO)})</strong>
-                </div>
-            `;
-            btn.disabled = true;
-        } else {
-            const vueltoNIO = Math.max(0, Math.round((recibido - totalNIO) * 100) / 100);
-            const vueltoUSD = Math.round((vueltoNIO / TASA_CAMBIO) * 100) / 100;
-            box.style.display = 'block';
-            box.className = 'efectivo-resumen ok';
-            box.innerHTML = `
-                <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-                    <span style="color:var(--text-muted);">Cliente paga con:</span>
-                    <strong style="color:var(--text); font-size:15px;">C$${fmtMoney(recibido)} <span style="font-size:12px; font-weight:500; color:var(--text-muted);">(≈ $${fmtMoney(equivUSD)})</span></strong>
-                </div>
-                <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(16,185,129,0.25); padding-top:6px;">
-                    <span style="color:var(--success); font-weight:600;">Vuelto / Cambio:</span>
-                    <strong style="color:var(--success); font-size:15px;">C$${fmtMoney(vueltoNIO)} <span style="font-size:12px; font-weight:500;">($${fmtMoney(vueltoUSD)})</span></strong>
-                </div>
-            `;
-            btn.disabled = false;
+            return {
+                valid: false,
+                status: 'faltante',
+                html: `<div style="display:flex; justify-content:space-between;"><span>Pagó con: <strong>C$${fmtMoney(recibido)}</strong></span><span><i class="fas fa-exclamation-circle"></i> Falta: <strong>C$${fmtMoney(faltaNIO)}</strong></span></div>`
+            };
+        }
+        const vueltoNIO = Math.max(0, Math.round((recibido - totalNIO) * 100) / 100);
+        const vueltoUSD = Math.round((vueltoNIO / TASA_CAMBIO) * 100) / 100;
+        return {
+            valid: true,
+            status: 'ok',
+            html: `
+                <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <span>Cliente paga con: <strong style="color:var(--text);">C$${fmtMoney(recibido)}</strong> <span style="color:var(--text-muted);">(≈ $${fmtMoney(equivUSD)})</span></span>
+                    <span style="color:var(--success);">Vuelto: <strong>C$${fmtMoney(vueltoNIO)}</strong> ($${fmtMoney(vueltoUSD)})</span>
+                </div>`
+        };
+    }
+}
+
+function calcularCambioItemCaja(fid) {
+    const f = modalFacturas.find(item => item.id === fid);
+    if (!f) return;
+    const raw = document.getElementById(`caja_monto_${fid}`).value;
+    const moneda = modalMonedas[fid] || 'USD';
+    const box = document.getElementById(`caja_resumen_${fid}`);
+
+    const ev = evaluarEfectivoItem(Number(f.total || 0), moneda, raw);
+    if (!ev.html) {
+        box.style.display = 'none';
+        box.className = 'efectivo-resumen';
+        box.innerHTML = '';
+    } else {
+        box.style.display = 'block';
+        box.className = `efectivo-resumen ${ev.status}`;
+        box.innerHTML = ev.html;
+    }
+    validarTodosItemsCaja();
+}
+
+function validarTodosItemsCaja() {
+    let allValid = true;
+    for (const f of modalFacturas) {
+        const metodo = document.getElementById(`caja_metodo_${f.id}`)?.value || 'Efectivo';
+        if (metodo === 'Efectivo') {
+            const raw = document.getElementById(`caja_monto_${f.id}`)?.value || '';
+            const moneda = modalMonedas[f.id] || 'USD';
+            const ev = evaluarEfectivoItem(Number(f.total || 0), moneda, raw);
+            if (!ev.valid) {
+                allValid = false;
+                break;
+            }
         }
     }
+    document.getElementById('btnProcesar').disabled = !allValid;
+    return allValid;
 }
 
 function procesarPago(e) {
     e.preventDefault();
     if (!modalFacturas || modalFacturas.length === 0) return;
+    if (!validarTodosItemsCaja()) return;
 
     const btn = document.getElementById('btnProcesar');
+    const textoOriginal = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
 
-    const metodoPago = document.getElementById('metodoPagoSelect').value;
-    const referencia = document.getElementById('referenciaInput').value;
-    const montoRecibido = document.getElementById('montoRecibidoInput').value;
-    const csrfToken = document.querySelector('input[name="csrf_token"]').value;
+    const pagosPayload = modalFacturas.map(f => {
+        const metodo = document.getElementById(`caja_metodo_${f.id}`).value;
+        const referencia = document.getElementById(`caja_ref_${f.id}`).value;
+        const montoRecibido = metodo === 'Efectivo' ? document.getElementById(`caja_monto_${f.id}`).value : '';
+        const moneda = modalMonedas[f.id] || 'USD';
+        return {
+            factura_id: f.id,
+            metodo_pago: metodo,
+            referencia: referencia,
+            monto_recibido: montoRecibido !== '' ? montoRecibido : null,
+            moneda_pago: moneda
+        };
+    });
 
+    const csrfToken = document.querySelector('input[name="csrf_token"]').value;
     const formData = new FormData();
-    modalFacturas.forEach(f => formData.append('factura_ids', f.id));
-    formData.append('metodo_pago', metodoPago);
-    formData.append('referencia', referencia);
-    if (metodoPago === 'Efectivo' && montoRecibido !== '') {
-        formData.append('monto_recibido', montoRecibido);
-        formData.append('moneda_pago', monedaPagoActual);
-    }
+    formData.append('pagos_json', JSON.stringify(pagosPayload));
 
     fetch('/caja/procesar-pago', {
         method: 'POST',
@@ -728,7 +795,7 @@ function procesarPago(e) {
     .then(r => r.json())
     .then(res => {
         btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-check-circle"></i> Confirmar Pago';
+        btn.innerHTML = textoOriginal;
 
         if (res.success) {
             cerrarModal();
@@ -736,39 +803,40 @@ function procesarPago(e) {
                 buscarFacturas(ultimaConsulta);
             }
 
-            let pdfBtns = '';
-            if (res.facturas && res.facturas.length > 1) {
-                pdfBtns = res.facturas.map(f =>
-                    `<a href="/facturas/pdf/${f.id}" target="_blank" class="btn btn-secondary btn-sm"><i class="fas fa-print"></i> ${escapeHtml(f.numero)}</a>`
-                ).join(' ');
-            } else {
-                pdfBtns = `<a href="/facturas/pdf/${res.factura_id}" target="_blank" class="btn btn-secondary btn-sm"><i class="fas fa-print"></i> Imprimir Recibo</a>`;
-            }
-
-            let detalleEfectivoHtml = '';
-            if (res.monto_recibido_texto) {
-                detalleEfectivoHtml = `
-                    <div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:10px; font-size:13px;">
-                        <span style="background:var(--surface); border:1px solid rgba(16,185,129,0.35); padding:4px 10px; border-radius:6px; color:var(--text);">
-                            <strong>Pagó con:</strong> ${escapeHtml(res.monto_recibido_texto)}
+            const pagosList = res.pagos || [];
+            const filasHtml = pagosList.map(p => {
+                let efHtml = '';
+                if (p.monto_recibido_texto) {
+                    efHtml = `
+                        <span style="background:var(--surface); border:1px solid rgba(16,185,129,0.35); padding:3px 8px; border-radius:6px; color:var(--text); font-size:12px;">
+                            Pagó con: <strong>${escapeHtml(p.monto_recibido_texto)}</strong>
                         </span>
-                        <span style="background:var(--surface); border:1px solid rgba(16,185,129,0.35); padding:4px 10px; border-radius:6px; color:var(--success);">
-                            <strong>Vuelto:</strong> ${escapeHtml(res.vuelto_texto)}
-                        </span>
+                        <span style="background:var(--surface); border:1px solid rgba(16,185,129,0.35); padding:3px 8px; border-radius:6px; color:var(--success); font-size:12px;">
+                            Vuelto: <strong>${escapeHtml(p.vuelto_texto)}</strong>
+                        </span>`;
+                }
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 0; border-top:1px solid rgba(16,185,129,0.2);">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                            <strong>${escapeHtml(p.numero)}</strong>
+                            ${p.cliente_nombre ? `<span style="color:var(--text-muted);">(${escapeHtml(p.cliente_nombre)})</span>` : ''}
+                            <span>· $${fmtMoney(p.total_usd)} · ${escapeHtml(p.metodo_pago)}</span>
+                            ${efHtml}
+                        </div>
+                        <a href="/facturas/pdf/${p.factura_id}" target="_blank" class="btn btn-secondary btn-sm">
+                            <i class="fas fa-print"></i> Imprimir Recibo
+                        </a>
                     </div>
                 `;
-            }
+            }).join('');
 
             const alertHtml = `
-                <div class="alert alert-success" style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-                    <div style="flex:1; min-width:220px;">
+                <div class="alert alert-success" style="margin-bottom:20px; display:block;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:${pagosList.length ? '6px' : '0'};">
                         <div><i class="fas fa-check-circle"></i> <strong>${escapeHtml(res.message)}</strong></div>
-                        ${detalleEfectivoHtml}
-                    </div>
-                    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-                        ${pdfBtns}
                         <button type="button" onclick="this.closest('.alert').remove()" style="background:none; border:none; color:inherit; cursor:pointer; font-size:16px; padding:4px 6px;" title="Cerrar"><i class="fas fa-times"></i></button>
                     </div>
+                    ${filasHtml}
                 </div>
             `;
             document.getElementById('cajaAlerts').insertAdjacentHTML('afterbegin', alertHtml);
@@ -779,7 +847,7 @@ function procesarPago(e) {
     })
     .catch(err => {
         btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-check-circle"></i> Confirmar Pago';
+        btn.innerHTML = textoOriginal;
         alert('Error de conexión al procesar el pago.');
         console.error(err);
     });

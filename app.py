@@ -83,9 +83,7 @@ def create_app():
             "ALTER TABLE tarifas_temporales ADD COLUMN laptop FLOAT",
             "ALTER TABLE pagos ADD COLUMN monto_recibido FLOAT",
             "ALTER TABLE pagos ADD COLUMN moneda_pago VARCHAR(10) DEFAULT 'USD'",
-            "ALTER TABLE pagos ADD COLUMN vuelto FLOAT",
-            "ALTER TABLE pagos ADD COLUMN pago_grupal_id VARCHAR(50)",
-            "ALTER TABLE pagos ADD COLUMN total_grupo FLOAT"
+            "ALTER TABLE pagos ADD COLUMN vuelto FLOAT"
         ]:
             try:
                 db.session.execute(db.text(query))

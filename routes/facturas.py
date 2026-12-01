@@ -156,7 +156,7 @@ def finalizar(id):
 @facturas_bp.route('/pagar/<int:id>', methods=['POST'])
 @login_required
 def pagar(id):
-    from models import procesar_pago_facturas
+    from models import registrar_pago_individual
     factura = Factura.query.get_or_404(id)
     if factura.estado == 'finalizada':
         metodo_pago = request.form.get('metodo_pago', 'Efectivo')
@@ -164,15 +164,16 @@ def pagar(id):
         monto_recibido = request.form.get('monto_recibido')
         moneda_pago = request.form.get('moneda_pago', 'USD')
 
-        resultado = procesar_pago_facturas(
-            facturas=[factura],
+        resultado = registrar_pago_individual(
+            factura=factura,
             metodo_pago=metodo_pago,
             usuario_id=current_user.id,
             referencia=referencia,
             monto_recibido_raw=monto_recibido,
             moneda_pago=moneda_pago,
             ubicacion='Agencia',
-            accion_log='Registró Pago'
+            accion_log='Registró Pago',
+            commit=True
         )
         if resultado['success']:
             flash(resultado['message'], 'success')
@@ -185,61 +186,85 @@ def pagar(id):
 @facturas_bp.route('/pagar-multiples', methods=['POST'])
 @login_required
 def pagar_multiples():
-    from models import procesar_pago_facturas
-    raw_ids = []
-    for item in request.form.getlist('factura_ids'):
-        for part in str(item).split(','):
-            part = part.strip()
-            if part:
-                raw_ids.append(part)
+    import json
+    from models import registrar_pagos_independientes
 
     is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    pagos_specs = []
+    pagos_json = request.form.get('pagos_json')
 
-    if not raw_ids:
-        if is_ajax:
-            return jsonify({'success': False, 'error': 'Debes seleccionar al menos una factura.'})
-        flash('Debes seleccionar al menos una factura.', 'warning')
-        return redirect(url_for('facturas.index'))
+    if pagos_json:
+        try:
+            parsed = json.loads(pagos_json)
+            if not isinstance(parsed, list) or not parsed:
+                raise ValueError('Lista vacía')
+            for item in parsed:
+                pagos_specs.append({
+                    'factura_id': int(item['factura_id']),
+                    'metodo_pago': item.get('metodo_pago', 'Efectivo'),
+                    'referencia': item.get('referencia', ''),
+                    'monto_recibido': item.get('monto_recibido'),
+                    'moneda_pago': item.get('moneda_pago', 'USD'),
+                })
+        except (ValueError, KeyError, TypeError):
+            if is_ajax:
+                return jsonify({'success': False, 'error': 'Datos de pago inválidos.'})
+            flash('Datos de pago inválidos.', 'error')
+            return redirect(url_for('facturas.index'))
+    else:
+        raw_ids = []
+        for item in request.form.getlist('factura_ids'):
+            for part in str(item).split(','):
+                part = part.strip()
+                if part:
+                    raw_ids.append(part)
+        if not raw_ids:
+            if is_ajax:
+                return jsonify({'success': False, 'error': 'Debes seleccionar al menos una factura.'})
+            flash('Debes seleccionar al menos una factura.', 'warning')
+            return redirect(url_for('facturas.index'))
+        try:
+            for fid in list(dict.fromkeys(int(x) for x in raw_ids)):
+                pagos_specs.append({
+                    'factura_id': fid,
+                    'metodo_pago': request.form.get(f'metodo_pago_{fid}') or request.form.get('metodo_pago', 'Efectivo'),
+                    'referencia': request.form.get(f'referencia_{fid}') or request.form.get('referencia', ''),
+                    'monto_recibido': request.form.get(f'monto_recibido_{fid}'),
+                    'moneda_pago': request.form.get(f'moneda_pago_{fid}', 'USD'),
+                })
+        except ValueError:
+            if is_ajax:
+                return jsonify({'success': False, 'error': 'IDs de factura inválidos.'})
+            flash('IDs de factura inválidos.', 'error')
+            return redirect(url_for('facturas.index'))
 
-    try:
-        factura_ids = list(dict.fromkeys(int(x) for x in raw_ids))
-    except ValueError:
-        if is_ajax:
-            return jsonify({'success': False, 'error': 'IDs de factura inválidos.'})
-        flash('IDs de factura inválidos.', 'error')
-        return redirect(url_for('facturas.index'))
+    factura_ids = list(dict.fromkeys(spec['factura_id'] for spec in pagos_specs))
+    facturas = Factura.query.options(
+        joinedload(Factura.paquetes),
+        joinedload(Factura.cliente)
+    ).filter(Factura.id.in_(factura_ids)).all()
+    facturas_por_id = {f.id: f for f in facturas}
 
-    facturas = Factura.query.options(joinedload(Factura.paquetes)).filter(
-        Factura.id.in_(factura_ids)
-    ).all()
-
-    if len(facturas) != len(factura_ids):
+    if len(facturas_por_id) != len(factura_ids):
         if is_ajax:
             return jsonify({'success': False, 'error': 'Una o más facturas no fueron encontradas.'})
         flash('Una o más facturas no fueron encontradas.', 'error')
         return redirect(url_for('facturas.index'))
 
-    metodo_pago = request.form.get('metodo_pago', 'Efectivo')
-    referencia = request.form.get('referencia', '')
-    monto_recibido = request.form.get('monto_recibido')
-    moneda_pago = request.form.get('moneda_pago', 'USD')
-
-    resultado = procesar_pago_facturas(
-        facturas=facturas,
-        metodo_pago=metodo_pago,
+    resultado = registrar_pagos_independientes(
+        pagos_specs=pagos_specs,
+        facturas_por_id=facturas_por_id,
         usuario_id=current_user.id,
-        referencia=referencia,
-        monto_recibido_raw=monto_recibido,
-        moneda_pago=moneda_pago,
         ubicacion='Agencia',
-        accion_log='Registró Pago Múltiple' if len(facturas) > 1 else 'Registró Pago'
+        accion_log='Registró Pago'
     )
 
     if is_ajax:
         return jsonify(resultado)
 
     if resultado['success']:
-        flash(resultado['message'], 'success')
+        for p in resultado.get('pagos', []):
+            flash(p['message'], 'success')
     else:
         flash(resultado['error'], 'error')
     return redirect(url_for('facturas.index'))
@@ -512,8 +537,6 @@ def generar_pdf_factura(factura):
         pago = factura.pagos[0]
         story.append(Spacer(1, 0.2*inch))
         pago_lines = [f'<b>Método de Pago:</b> {html_lib.escape(str(pago.metodo_pago or ""))}']
-        if pago.pago_grupal_id and pago.total_grupo:
-            pago_lines.append(f'<b>Pago Múltiple:</b> Total conjunto ${pago.total_grupo:,.2f} (C${pago.total_grupo * 37:,.2f})')
         if pago.monto_recibido is not None:
             pago_lines.append(f'<b>Pagó con:</b> {html_lib.escape(pago.monto_recibido_texto)}')
             if pago.vuelto is not None:
