@@ -179,7 +179,12 @@ class Paquete(db.Model):
             ultimo = Paquete.query.order_by(Paquete.id.desc()).first()
             num = (ultimo.id + 1) if ultimo else 1
             prefijo = 'A' if self.tipo_envio == 'aereo' else 'M'
-            self.tracking_number = f'BJJ-{prefijo}-{get_local_now().year}-{num:05d}'
+            year = get_local_now().year
+            tracking = f'BJJ-{prefijo}-{year}-{num:05d}'
+            while Paquete.query.filter_by(tracking_number=tracking).first():
+                num += 1
+                tracking = f'BJJ-{prefijo}-{year}-{num:05d}'
+            self.tracking_number = tracking
         db.session.add(self)
         db.session.commit()
 

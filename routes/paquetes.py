@@ -449,10 +449,13 @@ def exportar():
 
 import urllib.request
 import urllib.parse
+import urllib.error
 import http.cookiejar
 import time
 import unicodedata
 import json
+import csv
+import difflib
 
 class AereomarClient:
     def __init__(self, username, password):
@@ -569,41 +572,77 @@ def fetch_aereomar():
     is_warehouse_query = (search_type_hint == 'warehouse') or bool(base_tracking_match) or tracking_full.upper().startswith('WR')
     
     def fetch_data(search_type, search_number):
-        url = f'https://aereomarexpress.multitrack.trackingpremium.us/tracking/search?type={search_type}&number={search_number}&user=0&recibo=0&guia=0&consol=0'
+        encoded_num = urllib.parse.quote(str(search_number))
+        url = f'https://aereomarexpress.multitrack.trackingpremium.us/tracking/search?type={search_type}&number={encoded_num}&user=0&recibo=0&guia=0&consol=0'
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'X-Requested-With': 'XMLHttpRequest'})
-        resp = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
-        return json.loads(resp)
+        try:
+            resp = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
+            return json.loads(resp)
+        except urllib.error.HTTPError as http_err:
+            err_body = ""
+            try:
+                err_body = http_err.read().decode('utf-8', errors='ignore')
+            except Exception:
+                pass
+            if 'recaptcha' in err_body.lower():
+                raise RuntimeError("RECAPTCHA_REQUIRED")
+            raise
 
     try:
         json_data = None
+        recaptcha_blocked = False
         # Si es tipo warehouse (WR), intentamos type=2 primero
         if is_warehouse_query:
             wr_code = base_tracking_match.group(1).upper() if base_tracking_match else tracking_full.upper()
             try:
                 json_data = fetch_data(2, wr_code)
+            except RuntimeError as re_err:
+                if str(re_err) == "RECAPTCHA_REQUIRED":
+                    recaptcha_blocked = True
+                json_data = None
             except Exception:
                 json_data = None
-            if not (json_data and len(json_data) >= 6 and json_data[5]):
+            if not recaptcha_blocked and not (json_data and len(json_data) >= 6 and json_data[5]):
                 try:
                     json_data = fetch_data(4, tracking_full) # fallback tracking
+                except RuntimeError as re_err:
+                    if str(re_err) == "RECAPTCHA_REQUIRED":
+                        recaptcha_blocked = True
                 except Exception:
                     pass
         else:
             # Si es tracking normal, intentamos type=4 primero
             try:
                 json_data = fetch_data(4, tracking_full)
+            except RuntimeError as re_err:
+                if str(re_err) == "RECAPTCHA_REQUIRED":
+                    recaptcha_blocked = True
+                json_data = None
             except Exception:
                 json_data = None
-            if not (json_data and len(json_data) >= 6 and json_data[5]):
+            if not recaptcha_blocked and not (json_data and len(json_data) >= 6 and json_data[5]):
                 try:
                     json_data = fetch_data(2, tracking_full) # fallback warehouse
+                except RuntimeError as re_err:
+                    if str(re_err) == "RECAPTCHA_REQUIRED":
+                        recaptcha_blocked = True
                 except Exception:
                     pass
-            if not (json_data and len(json_data) >= 6 and json_data[5]):
+            if not recaptcha_blocked and not (json_data and len(json_data) >= 6 and json_data[5]):
                 try:
                     json_data = fetch_data(3, tracking_full) # fallback recibo/paquete
+                except RuntimeError as re_err:
+                    if str(re_err) == "RECAPTCHA_REQUIRED":
+                        recaptcha_blocked = True
                 except Exception:
                     pass
+
+        if recaptcha_blocked:
+            return jsonify({
+                "success": False,
+                "recaptcha": True,
+                "error": "Aereomar ahora exige reCAPTCHA en su web. Usa 'Importar Excel' en Paquetes o ingresa los datos manualmente."
+            })
 
         if json_data and len(json_data) >= 6 and json_data[5]:
             basic_data = json_data[5]
@@ -938,5 +977,612 @@ def marcar_notificado_paquete(id):
 
     flash('Estado de notificación actualizado.', 'success')
     return redirect(request.referrer or url_for('paquetes.index'))
+
+
+# ==============================================================================
+# IMPORTADOR DE EXCEL DE AEREOMAR
+# ==============================================================================
+
+def _clean_excel_text(val):
+    if val is None:
+        return ""
+    s = str(val)
+    # Quitar caracteres invisibles Unicode (como \u200c que exporta Aereomar)
+    s = ''.join(ch for ch in s if unicodedata.category(ch) != 'Cf')
+    s = s.replace('\xa0', ' ')
+    s = re.sub(r'\s+', ' ', s)
+    return s.strip()
+
+
+def _normalize_match_text(s):
+    if not s:
+        return ""
+    s = _clean_excel_text(s)
+    s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode('utf-8')
+    return re.sub(r'[^a-zA-Z0-9\s]', ' ', s).lower().strip()
+
+
+_STOP_WORDS_CLIENTE = {
+    'amazon', 'shein', 'temu', 'ebay', 'walmart', 'aliexpress', 'target',
+    'bjj', 'envios', 'express', 'box', 'casillero', 'paquete', 'usa', 'miami',
+    'ropa', 'calzado', 'zapatos', 'cosmeticos', 'cosmetico', 'decorativos',
+    'decorativo', 'accesorios', 'accesorio', 'accessrios', 'accesrios',
+    'crema', 'libro', 'libros', 'reloj', 'maleta', 'repuesto', 'repuestos',
+    'herramienta', 'herramientas', 'suplementos', 'suplemento', 'suplementosd',
+    'componentes', 'para', 'telefono', 'stickers', 'clips', 'beauty', 'varios',
+    'de', 'la', 'del', 'el', 'los', 'las', 'en', 'con', 'por', 'y'
+}
+
+
+def _match_cliente_aereomar(descripcion, clientes_info):
+    """
+    Busca el mejor cliente coincidente en cualquier parte de la descripción
+    (antes o después de '/' o '//') con tolerancia a pequeños errores de escritura
+    como BELLKYS vs BELKYS.
+    clientes_info: lista de tuplas (cliente, norm_full, words_list)
+    """
+    desc_clean = _clean_excel_text(descripcion)
+    if not desc_clean:
+        return None, 0
+
+    segmentos_raw = re.split(r'//|/|\s+-\s+|\+|\|', desc_clean)
+    segmentos = [_normalize_match_text(seg) for seg in segmentos_raw if _normalize_match_text(seg)]
+    norm_full = _normalize_match_text(desc_clean)
+    if norm_full and norm_full not in segmentos:
+        segmentos.append(norm_full)
+
+    best_cliente = None
+    best_score = 0
+
+    for cliente, c_norm, c_words in clientes_info:
+        if not c_norm or not c_words:
+            continue
+
+        score_cliente = 0
+        for seg in segmentos:
+            if not seg:
+                continue
+
+            # 1. Coincidencia exacta de nombre completo dentro del segmento
+            if c_norm == seg:
+                score_cliente = max(score_cliente, 100)
+                continue
+            if len(c_norm) >= 5 and c_norm in seg:
+                score_cliente = max(score_cliente, 98)
+                continue
+            seg_words = [w for w in seg.split() if len(w) >= 2 and w not in _STOP_WORDS_CLIENTE]
+            if not seg_words:
+                continue
+            if len(seg_words) >= 2 and seg in c_norm:
+                score_cliente = max(score_cliente, 95)
+                continue
+
+            # 2. Coincidencia por palabras (exacta y aproximada para typos como BELLKYS/BELKYS)
+            exact_matches = 0
+            fuzzy_matches = 0
+            used_seg_idx = set()
+
+            for cw in c_words:
+                matched_exact = False
+                for idx, sw in enumerate(seg_words):
+                    if idx in used_seg_idx:
+                        continue
+                    if cw == sw:
+                        exact_matches += 1
+                        used_seg_idx.add(idx)
+                        matched_exact = True
+                        break
+                if matched_exact:
+                    continue
+                if len(cw) >= 4:
+                    best_ratio = 0.0
+                    best_idx = -1
+                    for idx, sw in enumerate(seg_words):
+                        if idx in used_seg_idx or len(sw) < 4:
+                            continue
+                        ratio = difflib.SequenceMatcher(None, cw, sw).ratio()
+                        if ratio > best_ratio:
+                            best_ratio = ratio
+                            best_idx = idx
+                    if best_ratio >= 0.84 and best_idx != -1:
+                        fuzzy_matches += 1
+                        used_seg_idx.add(best_idx)
+
+            total_matches = exact_matches + fuzzy_matches
+            if total_matches == 0:
+                continue
+
+            if total_matches >= 2:
+                sc = 82 + exact_matches * 6 + fuzzy_matches * 4
+                if total_matches == len(c_words):
+                    sc += 5
+                score_cliente = max(score_cliente, min(97, sc))
+            elif exact_matches == 1:
+                # 1 sola palabra: válida solo si el cliente tiene 1-2 palabras y es palabra distintiva (>= 4 letras)
+                matched_word = next((cw for cw in c_words if cw in seg_words), '')
+                if len(c_words) == 1 and len(matched_word) >= 4:
+                    score_cliente = max(score_cliente, 80)
+                elif len(c_words) == 2 and len(matched_word) >= 4:
+                    score_cliente = max(score_cliente, 60)
+
+        if score_cliente > best_score:
+            best_score = score_cliente
+            best_cliente = cliente
+
+    if best_score >= 60:
+        return best_cliente, best_score
+    return None, 0
+
+
+def _map_estatus_aereomar(estatus_str):
+    s = _normalize_match_text(estatus_str)
+    if any(k in s for k in ('managua', 'listo', 'retirar', 'entregado', 'delivered', 'finalizado')):
+        return 'listo_para_retirar'
+    if any(k in s for k in ('transito', 'aduana', 'vuelo', 'embarc', 'despach')):
+        return 'en_transito'
+    return 'bodega_miami'
+
+
+def _extraer_fecha_dia(fecha_raw):
+    s = _clean_excel_text(fecha_raw)
+    if not s:
+        return ""
+    # Formato común de Aereomar: MM/DD/YYYY HH:MM:SS o YYYY-MM-DD HH:MM:SS
+    m = re.match(r'^(\d{1,2}/\d{1,2}/\d{2,4})', s)
+    if m:
+        return m.group(1)
+    m2 = re.match(r'^(\d{4}-\d{2}-\d{2})', s)
+    if m2:
+        return m2.group(1)
+    return s.split(' ')[0]
+
+
+def _leer_tabla_aereomar(file_bytes, filename):
+    """
+    Lee filas desde .xlsx, .csv o .xls (HTML table) y detecta automáticamente
+    la fila de encabezados de Aereomar (saltando títulos combinados como 'Warehouses').
+    """
+    raw_rows = []
+    fname_lower = (filename or '').lower()
+
+    if fname_lower.endswith('.csv'):
+        text = None
+        for enc in ('utf-8-sig', 'utf-8', 'latin-1'):
+            try:
+                text = file_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if text is None:
+            return None, "No se pudo leer el archivo CSV (codificación no soportada)."
+        sample = text[:2048]
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=',;\t')
+        except Exception:
+            dialect = csv.excel
+        reader = csv.reader(io.StringIO(text), dialect)
+        raw_rows = [[_clean_excel_text(c) for c in r] for r in reader]
+    else:
+        # Intentar primero como .xlsx con openpyxl
+        loaded_xlsx = False
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+            ws = wb.active
+            for row in ws.iter_rows(values_only=True):
+                raw_rows.append([_clean_excel_text(c) for c in row])
+            wb.close()
+            loaded_xlsx = True
+        except Exception:
+            loaded_xlsx = False
+
+        # Fallback: .xls exportado como tabla HTML (común en sistemas web)
+        if not loaded_xlsx:
+            text_head = file_bytes[:4096].decode('utf-8', errors='ignore').lower()
+            if '<table' in text_head or '<tr' in text_head or '<html' in text_head:
+                full_html = file_bytes.decode('utf-8', errors='ignore')
+                import html as html_lib
+                for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', full_html, re.I | re.S):
+                    cells = re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', tr, re.I | re.S)
+                    if cells:
+                        raw_rows.append([
+                            _clean_excel_text(html_lib.unescape(re.sub(r'<[^>]+>', '', c)))
+                            for c in cells
+                        ])
+            else:
+                return None, "Formato no válido. Sube el archivo .xlsx o .csv exportado desde Aereomar."
+
+    if not raw_rows:
+        return None, "El archivo está vacío."
+
+    # Mapeo flexible de encabezados conocidos de Aereomar
+    header_aliases = {
+        'warehouse': {'numero', 'warehouse', 'wr', 'recibo', 'wh', 'no'},
+        'estatus': {'estatus', 'estado', 'status'},
+        'rastreo': {'rastreo', 'tracking', 'numero de seguimiento', 'seguimiento', 'guia rastreo', 'tracking number'},
+        'fecha': {'fecha', 'date', 'creado', 'fecha registro'},
+        'descripcion': {'descripcion', 'contenido', 'nombre', 'description', 'producto'},
+        'peso': {'peso', 'weight', 'libras', 'lb', 'lbs'},
+        'tipo': {'tipo', 'tipo envio', 'tipo de envio', 'servicio', 'envio', 'via'},
+        'guia': {'guia', 'guide'},
+        'destinatario': {'destinatario', 'cliente', 'consignee'},
+    }
+
+    header_row_idx = -1
+    col_map = {}
+
+    for idx, row in enumerate(raw_rows[:12]):
+        candidate_map = {}
+        for col_i, cell in enumerate(row):
+            norm = _normalize_match_text(cell)
+            if not norm:
+                continue
+            for field, aliases in header_aliases.items():
+                if norm in aliases and field not in candidate_map:
+                    candidate_map[field] = col_i
+        # Requerir al menos 2 columnas clave (ej. warehouse/rastreo + descripcion/peso)
+        if len(candidate_map) >= 2 and any(k in candidate_map for k in ('warehouse', 'rastreo', 'descripcion')):
+            header_row_idx = idx
+            col_map = candidate_map
+            break
+
+    if header_row_idx == -1:
+        return None, "No se encontraron encabezados reconocibles de Aereomar (Número, Rastreo, Descripción, Peso)."
+
+    data_rows = []
+    for row in raw_rows[header_row_idx + 1:]:
+        if not any(cell for cell in row):
+            continue
+
+        def get_col(field):
+            c_idx = col_map.get(field)
+            if c_idx is None or c_idx >= len(row):
+                return ""
+            return row[c_idx]
+
+        wr = get_col('warehouse')
+        rastreo = get_col('rastreo')
+        desc = get_col('descripcion')
+        if not wr and not rastreo and not desc:
+            continue
+
+        data_rows.append({
+            'warehouse': wr,
+            'estatus': get_col('estatus'),
+            'rastreo': rastreo,
+            'fecha': get_col('fecha'),
+            'descripcion': desc,
+            'peso_raw': get_col('peso'),
+            'tipo_raw': get_col('tipo'),
+            'guia': get_col('guia'),
+            'destinatario': get_col('destinatario'),
+        })
+
+    if not data_rows:
+        return None, "El archivo no contiene filas de paquetes debajo de los encabezados."
+
+    return data_rows, None
+
+
+@paquetes_bp.route('/importar-excel')
+@login_required
+def importar_excel():
+    clientes = Cliente.query.filter_by(activo=True).order_by(Cliente.nombre_completo).all()
+    clientes_json = [
+        {"id": c.id, "nombre": c.nombre_completo, "cedula": c.cedula}
+        for c in clientes
+    ]
+    return render_template('paquetes/importar_excel.html', clientes=clientes, clientes_json=clientes_json)
+
+
+@paquetes_bp.route('/importar-excel/parsear', methods=['POST'])
+@login_required
+def importar_excel_parsear():
+    archivo = request.files.get('archivo')
+    if not archivo or not archivo.filename:
+        return jsonify({"success": False, "error": "Por favor selecciona un archivo Excel (.xlsx) o CSV."}), 400
+
+    file_bytes = archivo.read()
+    if not file_bytes:
+        return jsonify({"success": False, "error": "El archivo seleccionado está vacío."}), 400
+
+    filas_raw, err = _leer_tabla_aereomar(file_bytes, archivo.filename)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+
+    # Preparar clientes activos para autodetección inteligente
+    clientes_activos = Cliente.query.filter_by(activo=True).order_by(Cliente.nombre_completo).all()
+    clientes_info = []
+    for c in clientes_activos:
+        c_norm = _normalize_match_text(c.nombre_completo)
+        c_words = [w for w in c_norm.split() if len(w) >= 2 and w not in _STOP_WORDS_CLIENTE]
+        clientes_info.append((c, c_norm, c_words))
+
+    # Consultar paquetes existentes en BD para marcar duplicados
+    existentes = db.session.query(
+        Paquete.tracking_number,
+        Paquete.numero_seguimiento,
+        Paquete.warehouse
+    ).all()
+
+    seg_existentes = {}
+    wr_existentes = {}
+    for tr_sys, seg, wr in existentes:
+        if seg:
+            seg_existentes[_clean_excel_text(seg).lower()] = tr_sys or 'Existente'
+        if wr:
+            wr_existentes[_clean_excel_text(wr).upper()] = tr_sys or 'Existente'
+
+    filas_procesadas = []
+    fechas_set = []
+    vistos_en_archivo = set()
+    total_duplicados = 0
+    total_detectados = 0
+
+    for idx, r in enumerate(filas_raw, 1):
+        wr = r['warehouse'].upper() if r['warehouse'] else ""
+        rastreo = r['rastreo'] or wr
+        desc = r['descripcion'] or (f"Paquete {wr}" if wr else "Paquete importado")
+        estatus = r['estatus']
+        fecha = r['fecha']
+        fecha_dia = _extraer_fecha_dia(fecha)
+        if fecha_dia and fecha_dia not in fechas_set:
+            fechas_set.append(fecha_dia)
+
+        # Parsear peso
+        peso = 1
+        peso_m = re.search(r'(\d+(?:\.\d+)?)', r['peso_raw'] or '')
+        if peso_m:
+            try:
+                peso = max(1, int(round(float(peso_m.group(1)))))
+            except Exception:
+                peso = 1
+
+        # Tipo de envío (si viene en el archivo, sino aéreo por defecto)
+        tipo_hint = _normalize_match_text(f"{r['tipo_raw']} {r['guia']}")
+        tipo_envio = 'maritimo' if ('maritimo' in tipo_hint or 'mar ' in tipo_hint) else 'aereo'
+
+        estado_rastreo = _map_estatus_aereomar(estatus)
+
+        # Verificar duplicado en BD o dentro del mismo archivo
+        duplicado_bd = False
+        duplicado_archivo = False
+        duplicado_motivo = ""
+
+        rastreo_key = rastreo.lower() if rastreo else ""
+        if rastreo_key and rastreo_key in seg_existentes:
+            duplicado_bd = True
+            duplicado_motivo = f"Tracking ya registrado ({seg_existentes[rastreo_key]})"
+        elif wr and wr in wr_existentes:
+            duplicado_bd = True
+            duplicado_motivo = f"Warehouse ya registrado ({wr_existentes[wr]})"
+        elif rastreo_key and rastreo_key in vistos_en_archivo:
+            duplicado_archivo = True
+            duplicado_motivo = "Tracking repetido en este Excel"
+
+        if rastreo_key:
+            vistos_en_archivo.add(rastreo_key)
+
+        if duplicado_bd or duplicado_archivo:
+            total_duplicados += 1
+
+        matched_cliente, score = _match_cliente_aereomar(desc, clientes_info)
+        if matched_cliente:
+            total_detectados += 1
+
+        filas_procesadas.append({
+            "idx": idx,
+            "warehouse": wr,
+            "numero_seguimiento": rastreo,
+            "nombre": desc,
+            "peso": peso,
+            "tipo_envio": tipo_envio,
+            "origen": "miami",
+            "categoria": "general",
+            "cantidad": 1,
+            "estado_rastreo": estado_rastreo,
+            "estatus_original": estatus,
+            "fecha": fecha,
+            "fecha_dia": fecha_dia,
+            "cliente_id": matched_cliente.id if matched_cliente else None,
+            "cliente_nombre": matched_cliente.nombre_completo if matched_cliente else "",
+            "match_score": score,
+            "duplicado_bd": duplicado_bd,
+            "duplicado_archivo": duplicado_archivo,
+            "duplicado_motivo": duplicado_motivo,
+        })
+
+    return jsonify({
+        "success": True,
+        "filename": archivo.filename,
+        "filas": filas_procesadas,
+        "fechas_disponibles": fechas_set,
+        "resumen": {
+            "total": len(filas_procesadas),
+            "nuevos": len(filas_procesadas) - total_duplicados,
+            "duplicados": total_duplicados,
+            "clientes_detectados": total_detectados,
+        }
+    })
+
+
+@paquetes_bp.route('/importar-excel/guardar', methods=['POST'])
+@login_required
+def importar_excel_guardar():
+    from models import RegistroActividad
+
+    data = request.get_json(silent=True) or {}
+    items = data.get('paquetes')
+    if not isinstance(items, list) or not items:
+        return jsonify({"success": False, "error": "No se seleccionó ningún paquete para importar."}), 400
+
+    # Validar existencia de clientes y duplicados antes de guardar
+    clientes_validos = {c.id: c for c in Cliente.query.filter_by(activo=True).all()}
+    existentes_seg = {
+        _clean_excel_text(s).lower(): (t or 'Existente')
+        for (s, t) in db.session.query(Paquete.numero_seguimiento, Paquete.tracking_number)
+        .filter(Paquete.numero_seguimiento != None).all()
+        if s
+    }
+
+    errores = []
+    vistos_lote = set()
+    items_validados = []
+
+    for i, item in enumerate(items, 1):
+        try:
+            cliente_id = int(item.get('cliente_id'))
+        except (TypeError, ValueError):
+            errores.append(f"Fila #{i}: Debes seleccionar un cliente.")
+            continue
+
+        if cliente_id not in clientes_validos:
+            errores.append(f"Fila #{i}: Cliente inválido.")
+            continue
+
+        nombre = _clean_excel_text(item.get('nombre', ''))
+        numero_seg = _clean_excel_text(item.get('numero_seguimiento', ''))
+        warehouse = _clean_excel_text(item.get('warehouse', '')).upper() or None
+        descripcion = _clean_excel_text(item.get('descripcion', ''))
+        categoria = str(item.get('categoria', 'general')).strip().lower()
+        if categoria not in ('general', 'celular', 'laptop'):
+            categoria = 'general'
+        origen = str(item.get('origen', 'miami')).strip().lower()
+        if origen not in ('miami', 'espana', 'panama', 'los_angeles'):
+            origen = 'miami'
+        tipo_envio = str(item.get('tipo_envio', 'aereo')).strip().lower()
+        if tipo_envio not in ('aereo', 'maritimo'):
+            tipo_envio = 'aereo'
+        if categoria != 'general' or origen in ('espana', 'panama'):
+            tipo_envio = 'aereo'
+
+        estado_rastreo = str(item.get('estado_rastreo', 'bodega_miami')).strip().lower()
+        if estado_rastreo not in ('bodega_miami', 'en_transito', 'listo_para_retirar'):
+            estado_rastreo = 'bodega_miami'
+
+        try:
+            peso = int(round(float(item.get('peso', 0) or 0)))
+        except (TypeError, ValueError):
+            peso = 0
+        try:
+            cantidad = max(1, int(item.get('cantidad', 1) or 1))
+        except (TypeError, ValueError):
+            cantidad = 1
+
+        if not nombre:
+            errores.append(f"Fila #{i}: Falta el nombre/contenido del paquete.")
+            continue
+        if not numero_seg:
+            errores.append(f"Fila #{i} ({nombre}): Falta el número de seguimiento (tracking).")
+            continue
+        if categoria == 'general' and peso <= 0:
+            errores.append(f"Fila #{i} ({nombre}): El peso debe ser mayor a 0 lb.")
+            continue
+
+        seg_key = numero_seg.lower()
+        if seg_key in existentes_seg:
+            errores.append(f"Tracking '{numero_seg}' ya existe en el sistema ({existentes_seg[seg_key]}).")
+            continue
+        if seg_key in vistos_lote:
+            errores.append(f"Tracking '{numero_seg}' está duplicado dentro de tu selección.")
+            continue
+
+        vistos_lote.add(seg_key)
+        items_validados.append({
+            'cliente_id': cliente_id,
+            'nombre': nombre[:255],
+            'descripcion': descripcion,
+            'peso': 0 if categoria != 'general' else peso,
+            'tipo_envio': tipo_envio,
+            'origen': origen,
+            'categoria': categoria,
+            'cantidad': cantidad,
+            'numero_seguimiento': numero_seg[:100],
+            'warehouse': warehouse[:100] if warehouse else None,
+            'estado_rastreo': estado_rastreo,
+        })
+
+    if errores:
+        return jsonify({
+            "success": False,
+            "error": errores[0] if len(errores) == 1 else f"Se encontraron {len(errores)} errores: " + " | ".join(errores[:3]),
+            "errores": errores
+        }), 400
+
+    try:
+        from models import get_local_now
+        ultimo = Paquete.query.order_by(Paquete.id.desc()).first()
+        next_num = (ultimo.id + 1) if ultimo else 1
+        year = get_local_now().year
+
+        creados = []
+        costo_total = 0.0
+        clientes_afectados = set()
+
+        for spec in items_validados:
+            prefijo = 'A' if spec['tipo_envio'] == 'aereo' else 'M'
+            tracking = f'BJJ-{prefijo}-{year}-{next_num:05d}'
+            while Paquete.query.filter_by(tracking_number=tracking).first():
+                next_num += 1
+                tracking = f'BJJ-{prefijo}-{year}-{next_num:05d}'
+            next_num += 1
+
+            paquete = Paquete(
+                nombre=spec['nombre'],
+                descripcion=spec['descripcion'],
+                peso=spec['peso'],
+                tipo_envio=spec['tipo_envio'],
+                origen=spec['origen'],
+                categoria=spec['categoria'],
+                cantidad=spec['cantidad'],
+                cliente_id=spec['cliente_id'],
+                numero_seguimiento=spec['numero_seguimiento'],
+                warehouse=spec['warehouse'],
+                estado_rastreo=spec['estado_rastreo'],
+                tracking_number=tracking,
+                registrado_por=current_user.id
+            )
+            paquete.costo = paquete.calcular_costo()
+            db.session.add(paquete)
+            db.session.flush()
+
+            historial = HistorialRastreo(
+                paquete_id=paquete.id,
+                estado=paquete.estado_rastreo,
+                ubicacion=spec['origen'].replace('_', ' ').title(),
+                comentarios='Paquete importado desde Excel de Aereomar',
+                creado_por=current_user.id
+            )
+            db.session.add(historial)
+
+            costo_total += float(paquete.costo or 0)
+            clientes_afectados.add(spec['cliente_id'])
+            creados.append({
+                'id': paquete.id,
+                'tracking_number': paquete.tracking_number,
+                'warehouse': paquete.warehouse,
+                'numero_seguimiento': paquete.numero_seguimiento,
+                'cliente': clientes_validos[spec['cliente_id']].nombre_completo,
+                'costo': float(paquete.costo or 0)
+            })
+
+        actividad = RegistroActividad(
+            usuario_id=current_user.id,
+            accion='Importó Paquetes (Excel Aereomar)',
+            detalles=f'Importó {len(creados)} paquete(s) para {len(clientes_afectados)} cliente(s) por ${costo_total:,.2f}'
+        )
+        db.session.add(actividad)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "creados": len(creados),
+            "clientes_afectados": len(clientes_afectados),
+            "costo_total": round(costo_total, 2),
+            "paquetes": creados,
+            "message": f"Se importaron {len(creados)} paquete(s) para {len(clientes_afectados)} cliente(s) correctamente."
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"success": False, "error": f"Error al guardar paquetes: {str(e)}"}), 500
 
 

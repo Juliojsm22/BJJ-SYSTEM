@@ -3,6 +3,9 @@
 {% block page_title %}Registrar Paquetes{% endblock %}
 
 {% block topbar_actions %}
+<a href="{{ url_for('paquetes.importar_excel') }}" class="btn btn-secondary" style="background:#107c41; color:white; border-color:#107c41;">
+    <i class="fas fa-file-excel"></i> Importar Excel Aereomar
+</a>
 <a href="{{ url_for('paquetes.index') }}" class="btn btn-secondary">
     <i class="fas fa-arrow-left"></i> Volver
 </a>
@@ -65,11 +68,12 @@
         <button type="button" class="btn btn-sm btn-danger btn-eliminar" style="position: absolute; top: 16px; right: 16px;" onclick="eliminarPaquete(this)">
             <i class="fas fa-trash"></i>
         </button>
-        <div style="display:flex; align-items:center; gap:10px; margin-bottom: 16px;">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom: 16px;">
             <h4 style="margin: 0; font-size: 16px; color: var(--accent);"><i class="fas fa-box"></i> Paquete <span class="paquete-index"></span></h4>
             <span class="aereomar-feedback-badge" style="display:none; font-size: 11px; padding: 3px 9px; border-radius: 12px; background: rgba(16,185,129,0.15); color: var(--success); font-weight: 600;">
                 <i class="fas fa-check-double"></i> Aereomar Sincronizado
             </span>
+            <span class="aereomar-error-badge" style="display:none; font-size: 11px; padding: 4px 10px; border-radius: 12px; background: rgba(245,158,11,0.16); color: var(--warning); font-weight: 600;"></span>
         </div>
 
         <!-- Búsqueda Dual: Warehouse o Tracking -->
@@ -426,9 +430,9 @@ function fetchAereomarData(inputElement, searchType) {
             
             // Badge de sincronización exitosa en la fila
             const badge = row.querySelector('.aereomar-feedback-badge');
-            if (badge) {
-                badge.style.display = 'inline-flex';
-            }
+            if (badge) badge.style.display = 'inline-flex';
+            const errBadge = row.querySelector('.aereomar-error-badge');
+            if (errBadge) errBadge.style.display = 'none';
 
             // 7. Auto-selección inteligente del cliente
             if (data.cliente && data.cliente.id) {
@@ -472,6 +476,15 @@ function fetchAereomarData(inputElement, searchType) {
 
             calcularCostoGlobal();
         } else {
+            const errBadge = row.querySelector('.aereomar-error-badge');
+            if (errBadge) {
+                if (data.recaptcha) {
+                    errBadge.innerHTML = `<i class="fas fa-shield-alt"></i> Aereomar requiere reCAPTCHA · <a href="{{ url_for('paquetes.importar_excel') }}" style="color:inherit; text-decoration:underline; font-weight:700;">Usar Importar Excel</a>`;
+                } else {
+                    errBadge.innerHTML = `<i class="fas fa-exclamation-triangle"></i> ${data.error || 'Sin datos en Aereomar'}`;
+                }
+                errBadge.style.display = 'inline-flex';
+            }
             console.log("Aereomar Fetch no devolvió resultados:", data.error);
         }
     })
