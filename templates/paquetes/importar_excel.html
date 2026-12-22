@@ -544,6 +544,7 @@ function renderTablaPreview() {
                         <option value="aereo" ${f.tipo_envio === 'aereo' ? 'selected' : ''}>Aéreo</option>
                         <option value="maritimo" ${f.tipo_envio === 'maritimo' ? 'selected' : ''} ${disableMaritimo ? 'disabled' : ''}>Marítimo</option>
                     </select>
+                    ${!esDup && f.tipo_detectado ? `<div class="match-tag ok" title="Detectado por: ${escapeHtml(f.tipo_motivo || '')}"><i class="fas fa-magic"></i> ${escapeHtml(f.tipo_motivo || 'Auto')}</div>` : ''}
                 </td>
                 <td>
                     <select class="form-control cell-input" ${esDup ? 'disabled' : ''} onchange="onChangeOrigen(${f.idx}, this.value)">

@@ -83,7 +83,11 @@ def create_app():
             "ALTER TABLE tarifas_temporales ADD COLUMN laptop FLOAT",
             "ALTER TABLE pagos ADD COLUMN monto_recibido FLOAT",
             "ALTER TABLE pagos ADD COLUMN moneda_pago VARCHAR(10) DEFAULT 'USD'",
-            "ALTER TABLE pagos ADD COLUMN vuelto FLOAT"
+            "ALTER TABLE pagos ADD COLUMN vuelto FLOAT",
+            "CREATE INDEX IF NOT EXISTS ix_paquetes_registrado_en ON paquetes (registrado_en DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_paquetes_factura_id ON paquetes (factura_id)",
+            "CREATE INDEX IF NOT EXISTS ix_paquetes_estado_fecha ON paquetes (estado_rastreo, registrado_en)",
+            "CREATE INDEX IF NOT EXISTS ix_clientes_activo ON clientes (activo)"
         ]:
             try:
                 db.session.execute(db.text(query))
@@ -109,7 +113,7 @@ def create_app():
         
         crear_usuario_admin()
 
-    from flask import session
+    from flask import session, request
     from datetime import timedelta
     import time
     
@@ -117,6 +121,8 @@ def create_app():
 
     @app.before_request
     def make_session_permanent():
+        if request.endpoint == 'static':
+            return
         session.permanent = True
         session.modified = True
 
@@ -124,6 +130,8 @@ def create_app():
 
     @app.before_request
     def actualizar_estados_paquetes():
+        if request.endpoint == 'static':
+            return
         current_time = time.time()
         # Ejecutar la verificación como máximo una vez por hora (3600 segundos)
         if current_time - last_checked['time'] > 3600:

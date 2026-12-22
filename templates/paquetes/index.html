@@ -2,15 +2,82 @@
 {% block title %}Paquetes{% endblock %}
 {% block page_title %}Paquetes{% endblock %}
 {% block extra_css %}
-<link href="https://cdn.jsdelivr.net/npm/simple-datatables@latest/dist/style.css" rel="stylesheet" type="text/css">
 <style>
-/* Personalización de simple-datatables */
-.datatable-table { border-collapse: collapse; }
-.datatable-table th { padding: 12px 16px; font-size: 11px; text-transform: uppercase; color: var(--text-muted); border-bottom: 2px solid var(--border) !important; }
-.datatable-table td { padding: 13px 16px; border-bottom: 1px solid var(--border); }
-.datatable-top, .datatable-bottom { padding: 16px 24px; font-size: 14px; color: var(--text-muted); }
-.datatable-selector { padding: 6px; border: 1px solid var(--border); border-radius: 6px; outline: none; font-family: 'Outfit', sans-serif; }
-.datatable-input { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; outline: none; width: 250px; font-family: 'Outfit', sans-serif; }
+.table-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 0 0 14px 0;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--text-muted);
+}
+.per-page-select {
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font-family: 'Outfit', sans-serif;
+    font-size: 13px;
+    cursor: pointer;
+}
+.pagination-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding-top: 16px;
+    margin-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--text-muted);
+}
+.pagination-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+.page-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: all 0.15s ease;
+}
+.page-btn:hover {
+    background: var(--surface2);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.page-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(61, 91, 160, 0.28);
+}
+.page-btn.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+}
+.page-ellipsis {
+    padding: 0 6px;
+    color: var(--text-muted);
+}
 </style>
 {% endblock %}
 
@@ -27,24 +94,28 @@
 {% endblock %}
 
 {% block content %}
-<form method="GET" class="filter-bar">
-    <input type="text" name="q" value="{{ q }}" class="form-control filter-input" placeholder="Buscar paquete o cliente...">
-    <select name="tipo" class="form-control filter-select">
+{% set csrf_tok = csrf_token() %}
+<input type="hidden" id="csrfTokenGlobal" value="{{ csrf_tok }}"/>
+
+<form method="GET" class="filter-bar" id="filterForm">
+    <input type="hidden" name="per_page" value="{{ per_page }}">
+    <input type="text" name="q" value="{{ q }}" class="form-control filter-input" placeholder="Buscar paquete, cliente, WR o tracking...">
+    <select name="tipo" class="form-control filter-select" onchange="this.form.submit()">
         <option value="">Todos los tipos</option>
         <option value="aereo" {% if tipo=='aereo' %}selected{% endif %}>Aéreo</option>
         <option value="maritimo" {% if tipo=='maritimo' %}selected{% endif %}>Marítimo</option>
     </select>
-    <select name="estado" class="form-control filter-select">
+    <select name="estado" class="form-control filter-select" onchange="this.form.submit()">
         <option value="">Todos los estados</option>
         <option value="sin_facturar" {% if estado=='sin_facturar' %}selected{% endif %}>Sin facturar</option>
         <option value="facturado" {% if estado=='facturado' %}selected{% endif %}>Facturado</option>
     </select>
-    <select name="notificado" class="form-control filter-select">
+    <select name="notificado" class="form-control filter-select" onchange="this.form.submit()">
         <option value="">Todos los avisos</option>
         <option value="no" {% if notificado=='no' %}selected{% endif %}>⏳ Sin notificar</option>
         <option value="si" {% if notificado=='si' %}selected{% endif %}>✅ Notificados</option>
     </select>
-    <button type="submit" class="btn btn-secondary"><i class="fas fa-filter"></i> Filtrar</button>
+    <button type="submit" class="btn btn-secondary"><i class="fas fa-search"></i> Buscar</button>
     {% if q or tipo or estado or notificado %}
     <a href="{{ url_for('paquetes.index', clear=1) }}" class="btn btn-secondary"><i class="fas fa-times"></i> Limpiar</a>
     {% endif %}
@@ -57,8 +128,25 @@
 </form>
 
 <div class="card">
+    {% if paquetes %}
+    {% set inicio_idx = (pagination.page - 1) * pagination.per_page + 1 %}
+    {% set fin_idx = inicio_idx + (paquetes|length) - 1 %}
+    <div class="table-toolbar">
+        <div>
+            Mostrando <strong>{{ inicio_idx }}</strong> a <strong>{{ fin_idx }}</strong> de <strong>{{ pagination.total }}</strong> paquetes
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+            <label for="perPageSel" style="margin:0; font-size:13px;">Mostrar</label>
+            <select id="perPageSel" class="per-page-select" onchange="cambiarPorPagina(this.value)">
+                {% for opt in [15, 25, 50, 100] %}
+                <option value="{{ opt }}" {% if per_page == opt %}selected{% endif %}>{{ opt }}</option>
+                {% endfor %}
+            </select>
+            <span>por página</span>
+        </div>
+    </div>
+
     <div class="table-wrap">
-        {% if paquetes %}
         <table id="tablaPaquetes">
             <thead>
                 <tr><th>Paquete</th><th>Cliente</th><th>Tipo</th><th>Peso</th><th>Costo</th><th>Fecha</th><th>Factura</th><th>WhatsApp</th><th>Acciones</th></tr>
@@ -72,7 +160,7 @@
                             {% if p.tracking_number %}
                             <div style="display:inline-flex; align-items:center; background:#e8edf7; border-radius:4px; overflow:hidden; border:1px solid #c0cce8; flex-shrink:0; margin-top:2px;">
                                 <span style="font-size:11px; color:#3d5ba0; padding:2px 6px; font-weight:600;">{{ p.tracking_number }}</span>
-                                <button onclick="copiarLink('{{ url_for('rastreo.index', codigo=p.tracking_number) }}')" style="background:#3d5ba0; color:#fff; border:none; padding:2px 6px; cursor:pointer; font-size:10px; height:100%;" title="Copiar enlace para el cliente">
+                                <button type="button" onclick="copiarLink('{{ url_for('rastreo.index', codigo=p.tracking_number) }}')" style="background:#3d5ba0; color:#fff; border:none; padding:2px 6px; cursor:pointer; font-size:10px; height:100%;" title="Copiar enlace para el cliente">
                                     <i class="fas fa-copy"></i>
                                 </button>
                             </div>
@@ -80,19 +168,22 @@
                             <span style="font-size:11px; background:#f0f2f5; color:#888; padding:2px 6px; border-radius:4px; border:1px solid #ddd; flex-shrink:0; margin-top:2px;">SIN-GUÍA</span>
                             {% endif %}
                         </div>
-                        {% if p.numero_seguimiento %}<div style="font-size:11px;color:var(--text-muted); margin-top:4px;"><i class="fas fa-barcode"></i> Seguimiento: {{ p.numero_seguimiento }}</div>{% endif %}
-                        {% if p.descripcion %}<div style="font-size:12px;color:var(--text-muted); margin-top:4px;">{{ p.descripcion[:50] }}{% if p.descripcion|length > 50 %}...{% endif %}</div>{% endif %}
-                        <div style="font-size:11px;color:#888899;margin-top:4px;">
+                        {% if p.warehouse %}<div style="font-size:11px;color:var(--accent); margin-top:3px; font-weight:600;"><i class="fas fa-warehouse"></i> {{ p.warehouse }}</div>{% endif %}
+                        {% if p.numero_seguimiento %}<div style="font-size:11px;color:var(--text-muted); margin-top:2px;"><i class="fas fa-barcode"></i> Seguimiento: {{ p.numero_seguimiento }}</div>{% endif %}
+                        {% if p.descripcion %}<div style="font-size:12px;color:var(--text-muted); margin-top:3px;">{{ p.descripcion[:50] }}{% if p.descripcion|length > 50 %}...{% endif %}</div>{% endif %}
+                        <div style="font-size:11px;color:#888899;margin-top:3px;">
                             {% if p.estado_rastreo == 'bodega_miami' %}🏢 En Miami
                             {% elif p.estado_rastreo == 'en_transito' %}🚢/✈️ En tránsito
-                            {% elif p.estado_rastreo == 'listo_para_retirar' %}✅ Listo para retirar{% endif %}
+                            {% elif p.estado_rastreo == 'listo_para_retirar' %}✅ Listo para retirar
+                            {% elif p.estado_rastreo == 'entregado' %}📦 Entregado
+                            {% elif p.estado_rastreo == 'en_aduana' %}🛃 En aduana{% endif %}
                         </div>
                     </td>
                     <td><a href="{{ url_for('clientes.detalle', id=p.cliente_id) }}" style="color:var(--text);text-decoration:none;">{{ p.cliente.nombre_completo }}</a></td>
                     <td><span class="badge badge-{{ p.tipo_envio }}">{{ 'Aéreo' if p.tipo_envio == 'aereo' else 'Marítimo' }}</span></td>
                     <td>{{ "%.2f"|format(p.peso) }} lb</td>
-                    <td style="font-weight:600;color:var(--success)">${{ "%.2f"|format(p.costo) }}</td>
-                    <td style="color:var(--text-muted);font-size:12px;">{{ p.registrado_en.strftime('%d/%m/%Y') }}</td>
+                    <td style="font-weight:600;color:var(--success)">${{ "%.2f"|format(p.costo or 0) }}</td>
+                    <td style="color:var(--text-muted);font-size:12px;">{{ p.registrado_en.strftime('%d/%m/%Y') if p.registrado_en else '' }}</td>
                     <td>
                         {% if p.factura_id %}
                         <span class="badge badge-facturado">Facturado</span>
@@ -101,30 +192,30 @@
                         {% endif %}
                     </td>
                     <td>
-                        <form method="POST" action="{{ url_for('paquetes.marcar_notificado_paquete', id=p.id) }}" style="display:inline;">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                        <button type="button"
+                                class="badge btn-notif-toggle"
+                                data-url="{{ url_for('paquetes.marcar_notificado_paquete', id=p.id) }}"
+                                onclick="toggleNotificadoAjax(this)"
+                                style="cursor:pointer; font-size:11px; font-weight:600; padding:4px 8px; border-radius:6px; {% if p.notificado_whatsapp %}border:1px solid #86efac; background:#dcfce7; color:#15803d;{% else %}border:1px solid #fde68a; background:#fef3c7; color:#b45309;{% endif %}"
+                                title="{% if p.notificado_whatsapp %}Notificado el {{ p.fecha_notificacion.strftime('%d/%m %H:%M') if p.fecha_notificacion else '' }}. Click para desmarcar.{% else %}Click para marcar como notificado{% endif %}">
                             {% if p.notificado_whatsapp %}
-                            <button type="submit" class="badge" style="cursor:pointer; border:1px solid #86efac; background:#dcfce7; color:#15803d; font-size:11px; font-weight:600; padding:4px 8px; border-radius:6px;" title="Notificado el {{ p.fecha_notificacion.strftime('%d/%m %H:%M') if p.fecha_notificacion else '' }}. Click para desmarcar.">
-                                <i class="fas fa-check-circle"></i> Notificado
-                            </button>
+                            <i class="fas fa-check-circle"></i> Notificado
                             {% else %}
-                            <button type="submit" class="badge" style="cursor:pointer; border:1px solid #fde68a; background:#fef3c7; color:#b45309; font-size:11px; font-weight:600; padding:4px 8px; border-radius:6px;" title="Click para marcar como notificado">
-                                <i class="fas fa-clock"></i> Pendiente
-                            </button>
+                            <i class="fas fa-clock"></i> Pendiente
                             {% endif %}
-                        </form>
+                        </button>
                     </td>
                     <td>
                         <div style="display:flex;gap:6px;">
                             <a href="{{ url_for('paquetes.editar', id=p.id) }}" class="btn btn-sm btn-warning" title="Editar"><i class="fas fa-edit"></i></a>
                             {% if current_user.rol == 'admin' %}
                             <form method="POST" action="{{ url_for('paquetes.eliminar', id=p.id) }}" onsubmit="return confirm('¿Eliminar paquete?')">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_tok }}"/>
                                 <button type="submit" class="btn btn-sm btn-danger" title="Eliminar"><i class="fas fa-trash"></i></button>
                             </form>
                             {% endif %}
                             {% if p.factura_id %}
-                            <a href="{{ url_for('facturas.detalle', id=p.factura_id) }}" class="btn btn-sm btn-secondary"><i class="fas fa-file-invoice"></i></a>
+                            <a href="{{ url_for('facturas.detalle', id=p.factura_id) }}" class="btn btn-sm btn-secondary" title="Ver factura"><i class="fas fa-file-invoice"></i></a>
                             {% endif %}
                             <a href="{{ url_for('paquetes.historial', id=p.id) }}" class="btn btn-sm" style="background:#17a2b8; color:white;" title="Historial"><i class="fas fa-history"></i></a>
                         </div>
@@ -133,10 +224,41 @@
                 {% endfor %}
             </tbody>
         </table>
-        {% else %}
-        <div class="empty-state"><i class="fas fa-box-open"></i><p>No se encontraron paquetes</p></div>
-        {% endif %}
     </div>
+
+    {% if pagination.pages > 1 %}
+    <div class="pagination-bar">
+        <div>
+            Página <strong>{{ pagination.page }}</strong> de <strong>{{ pagination.pages }}</strong>
+        </div>
+        <div class="pagination-links">
+            <a class="page-btn {% if not pagination.has_prev %}disabled{% endif %}"
+               href="{{ url_for('paquetes.index', page=pagination.prev_num, per_page=per_page, q=q, tipo=tipo, estado=estado, notificado=notificado) if pagination.has_prev else '#' }}">
+                &laquo; Anterior
+            </a>
+
+            {% for page_num in pagination.iter_pages(left_edge=1, right_edge=1, left_current=2, right_current=2) %}
+                {% if page_num %}
+                    <a class="page-btn {% if page_num == pagination.page %}active{% endif %}"
+                       href="{{ url_for('paquetes.index', page=page_num, per_page=per_page, q=q, tipo=tipo, estado=estado, notificado=notificado) }}">
+                        {{ page_num }}
+                    </a>
+                {% else %}
+                    <span class="page-ellipsis">...</span>
+                {% endif %}
+            {% endfor %}
+
+            <a class="page-btn {% if not pagination.has_next %}disabled{% endif %}"
+               href="{{ url_for('paquetes.index', page=pagination.next_num, per_page=per_page, q=q, tipo=tipo, estado=estado, notificado=notificado) if pagination.has_next else '#' }}">
+                Siguiente &raquo;
+            </a>
+        </div>
+    </div>
+    {% endif %}
+
+    {% else %}
+    <div class="empty-state"><i class="fas fa-box-open"></i><p>No se encontraron paquetes</p></div>
+    {% endif %}
 </div>
 
 <div id="exportModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:9999; justify-content:center; align-items:center;">
@@ -183,34 +305,61 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="https://cdn.jsdelivr.net/npm/simple-datatables@latest" type="text/javascript"></script>
 <script>
-document.addEventListener("DOMContentLoaded", function() {
-    const table = document.getElementById("tablaPaquetes");
-    if (table) {
-        new simpleDatatables.DataTable(table, {
-            searchable: true,
-            perPage: 15,
-            perPageSelect: [10, 15, 25, 50, 100],
-            labels: {
-                placeholder: "Buscar en los resultados...",
-                perPage: "paquetes por página",
-                noRows: "No se encontraron paquetes",
-                info: "Mostrando {start} a {end} de {rows} paquetes"
-            }
-        });
+function cambiarPorPagina(val) {
+    const form = document.getElementById('filterForm');
+    if (form) {
+        const hidden = form.querySelector('input[name="per_page"]');
+        if (hidden) hidden.value = val;
+        form.submit();
     }
-});
+}
+
+function toggleNotificadoAjax(btn) {
+    const url = btn.dataset.url;
+    const csrfToken = document.getElementById('csrfTokenGlobal').value;
+    btn.disabled = true;
+    btn.style.opacity = '0.6';
+
+    fetch(url, {
+        method: 'POST',
+        headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRFToken': csrfToken
+        }
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data && data.success) {
+            if (data.notificado) {
+                btn.style.border = '1px solid #86efac';
+                btn.style.background = '#dcfce7';
+                btn.style.color = '#15803d';
+                btn.innerHTML = '<i class="fas fa-check-circle"></i> Notificado';
+                btn.title = 'Notificado el ' + (data.fecha_notificacion || '') + '. Click para desmarcar.';
+            } else {
+                btn.style.border = '1px solid #fde68a';
+                btn.style.background = '#fef3c7';
+                btn.style.color = '#b45309';
+                btn.innerHTML = '<i class="fas fa-clock"></i> Pendiente';
+                btn.title = 'Click para marcar como notificado';
+            }
+        }
+    })
+    .catch(err => console.error('Error actualizando notificación:', err))
+    .finally(() => {
+        btn.disabled = false;
+        btn.style.opacity = '1';
+    });
+}
 
 function copiarLink(ruta) {
     var url = window.location.origin + ruta;
-    // Intenta con Clipboard API primero (HTTPS)
     if (navigator.clipboard && window.isSecureContext) {
         navigator.clipboard.writeText(url).then(function() {
             alert('✅ Enlace copiado:\n' + url);
         });
     } else {
-        // Fallback para HTTP / IPs locales
         var el = document.createElement('textarea');
         el.value = url;
         el.style.position = 'fixed';

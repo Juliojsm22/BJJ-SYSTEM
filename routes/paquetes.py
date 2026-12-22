@@ -14,41 +14,63 @@ paquetes_bp = Blueprint('paquetes', __name__, url_prefix='/paquetes')
 @login_required
 def index():
     from flask import session
+    from sqlalchemy.orm import load_only
+
     if request.args.get('clear'):
         session.pop('paquetes_filters', None)
         return redirect(url_for('paquetes.index'))
-        
-    if request.args:
+
+    has_filter_args = any(k in request.args for k in ('q', 'tipo', 'estado', 'notificado'))
+    if has_filter_args:
+        q = request.args.get('q', '').strip()
+        tipo = request.args.get('tipo', '')
+        estado = request.args.get('estado', '')
+        notificado = request.args.get('notificado', '')
         session['paquetes_filters'] = {
-            'q': request.args.get('q', ''),
-            'tipo': request.args.get('tipo', ''),
-            'estado': request.args.get('estado', ''),
-            'notificado': request.args.get('notificado', '')
+            'q': q,
+            'tipo': tipo,
+            'estado': estado,
+            'notificado': notificado
         }
-    elif 'paquetes_filters' in session:
-        filtros = session['paquetes_filters']
-        if any(filtros.values()):
-            return redirect(url_for('paquetes.index', **filtros))
+    else:
+        filtros = session.get('paquetes_filters') or {}
+        q = filtros.get('q', '')
+        tipo = filtros.get('tipo', '')
+        estado = filtros.get('estado', '')
+        notificado = filtros.get('notificado', '')
 
-    q = request.args.get('q', '')
-    tipo = request.args.get('tipo', '')
-    estado = request.args.get('estado', '')
-    notificado = request.args.get('notificado', '')
+    per_page_arg = request.args.get('per_page', type=int)
+    if per_page_arg in (15, 25, 50, 100):
+        per_page = per_page_arg
+        session['paquetes_per_page'] = per_page
+    else:
+        per_page = session.get('paquetes_per_page', 25)
+        if per_page not in (15, 25, 50, 100):
+            per_page = 25
 
-    query = Paquete.query.options(joinedload(Paquete.cliente), joinedload(Paquete.factura)).join(Cliente).filter(Cliente.activo == True)
+    page = max(1, request.args.get('page', 1, type=int))
+
+    # Solo cargar columnas necesarias de Cliente y evitar JOIN innecesario a Factura
+    query = Paquete.query.options(
+        joinedload(Paquete.cliente).load_only(Cliente.id, Cliente.nombre_completo)
+    ).join(Cliente).filter(Cliente.activo == True)
+
     if q:
         q_clean = re.sub(r'[^a-zA-Z0-9]', '', q).upper()
         base_wr = re.search(r'WR\d+', q_clean, flags=re.I)
-        base_wr_str = base_wr.group(0).upper() if base_wr else q
-        
-        query = query.filter(
-            (Paquete.nombre.ilike(f'%{q}%')) |
-            (Cliente.nombre_completo.ilike(f'%{q}%')) |
-            (Paquete.warehouse.ilike(f'%{q}%')) |
-            (Paquete.warehouse.ilike(f'%{base_wr_str}%')) |
-            (Paquete.numero_seguimiento.ilike(f'%{q}%')) |
-            (Paquete.tracking_number.ilike(f'%{q}%'))
-        )
+        base_wr_str = base_wr.group(0).upper() if base_wr else ''
+
+        conds = [
+            Paquete.nombre.ilike(f'%{q}%'),
+            Cliente.nombre_completo.ilike(f'%{q}%'),
+            Paquete.warehouse.ilike(f'%{q}%'),
+            Paquete.numero_seguimiento.ilike(f'%{q}%'),
+            Paquete.tracking_number.ilike(f'%{q}%')
+        ]
+        if base_wr_str and base_wr_str.lower() != q.lower():
+            conds.append(Paquete.warehouse.ilike(f'%{base_wr_str}%'))
+        query = query.filter(db.or_(*conds))
+
     if tipo:
         query = query.filter(Paquete.tipo_envio == tipo)
     if estado == 'sin_facturar':
@@ -60,8 +82,27 @@ def index():
     elif notificado == 'no':
         query = query.filter(Paquete.notificado_whatsapp == False)
 
-    paquetes = query.order_by(Paquete.registrado_en.desc()).all()
-    return render_template('paquetes/index.html', paquetes=paquetes, q=q, tipo=tipo, estado=estado, notificado=notificado)
+    pagination = query.order_by(
+        Paquete.registrado_en.desc(),
+        Paquete.id.desc()
+    ).paginate(page=page, per_page=per_page, error_out=False)
+
+    if pagination.pages > 0 and page > pagination.pages:
+        pagination = query.order_by(
+            Paquete.registrado_en.desc(),
+            Paquete.id.desc()
+        ).paginate(page=pagination.pages, per_page=per_page, error_out=False)
+
+    return render_template(
+        'paquetes/index.html',
+        paquetes=pagination.items,
+        pagination=pagination,
+        per_page=per_page,
+        q=q,
+        tipo=tipo,
+        estado=estado,
+        notificado=notificado
+    )
 
 @paquetes_bp.route('/nuevo', methods=['GET', 'POST'])
 @login_required
@@ -1202,9 +1243,11 @@ def _leer_tabla_aereomar(file_bytes, filename):
         'fecha': {'fecha', 'date', 'creado', 'fecha registro'},
         'descripcion': {'descripcion', 'contenido', 'nombre', 'description', 'producto'},
         'peso': {'peso', 'weight', 'libras', 'lb', 'lbs'},
-        'tipo': {'tipo', 'tipo envio', 'tipo de envio', 'servicio', 'envio', 'via'},
+        'tipo': {'tipo', 'tipo envio', 'tipo de envio', 'servicio', 'envio', 'via', 'modalidad', 'metodo', 'ship type', 'shipping type'},
         'guia': {'guia', 'guide'},
         'destinatario': {'destinatario', 'cliente', 'consignee'},
+        'shipper': {'shipper', 'remitente'},
+        'transportista': {'transportista', 'carrier'},
     }
 
     header_row_idx = -1
@@ -1227,6 +1270,11 @@ def _leer_tabla_aereomar(file_bytes, filename):
 
     if header_row_idx == -1:
         return None, "No se encontraron encabezados reconocibles de Aereomar (Número, Rastreo, Descripción, Peso)."
+
+    # Capturar posibles títulos previos a los encabezados (ej. "Warehouses Marítimo")
+    pre_header_text = " ".join(
+        cell for row in raw_rows[:header_row_idx] for cell in row if cell
+    )
 
     data_rows = []
     for row in raw_rows[header_row_idx + 1:]:
@@ -1255,12 +1303,64 @@ def _leer_tabla_aereomar(file_bytes, filename):
             'tipo_raw': get_col('tipo'),
             'guia': get_col('guia'),
             'destinatario': get_col('destinatario'),
+            'shipper': get_col('shipper'),
+            'transportista': get_col('transportista'),
+            'pre_header_text': pre_header_text,
         })
 
     if not data_rows:
         return None, "El archivo no contiene filas de paquetes debajo de los encabezados."
 
     return data_rows, None
+
+
+_RE_MARITIMO = re.compile(r'(?:^|[^a-z0-9])(maritimo|maritima|marit|barco|ocean|oceanico|sea|mar)(?:$|[^a-z0-9])')
+_RE_AEREO = re.compile(r'(?:^|[^a-z0-9])(aereo|aerea|avion|air)(?:$|[^a-z0-9])')
+
+
+def _detectar_tipo_envio_aereomar(row_dict, filename=""):
+    """
+    Detecta automáticamente si un paquete es Aéreo o Marítimo revisando:
+    1. Columna explícita Tipo/Servicio/Vía
+    2. Destinatario, Shipper, Guía, Estatus, Transportista y Descripción
+    3. Título de la hoja o nombre del archivo Excel
+    Usa límites de palabra para evitar falsos positivos (ej. 'Mariela' o 'Marcos').
+    Retorna (tipo_envio, detectado_bool, motivo_str).
+    """
+    # 1. Columna explícita Tipo/Servicio
+    t_col = _normalize_match_text(row_dict.get('tipo_raw', ''))
+    if t_col:
+        if _RE_MARITIMO.search(t_col):
+            return 'maritimo', True, 'Columna Tipo/Servicio'
+        if _RE_AEREO.search(t_col):
+            return 'aereo', True, 'Columna Tipo/Servicio'
+
+    # 2. Resto de columnas de la fila (priorizando Destinatario, Guía, Shipper, Estatus, Descripción)
+    for campo, etiqueta in (
+        ('destinatario', 'Destinatario'),
+        ('guia', 'Guía'),
+        ('shipper', 'Shipper'),
+        ('estatus', 'Estatus'),
+        ('transportista', 'Transportista'),
+        ('descripcion', 'Descripción'),
+    ):
+        val_norm = _normalize_match_text(row_dict.get(campo, ''))
+        if not val_norm:
+            continue
+        if _RE_MARITIMO.search(val_norm):
+            return 'maritimo', True, etiqueta
+        if _RE_AEREO.search(val_norm):
+            return 'aereo', True, etiqueta
+
+    # 3. Título del reporte o nombre del archivo (ej. "Warehouses_Maritimo.xlsx")
+    archivo_norm = _normalize_match_text(f"{filename} {row_dict.get('pre_header_text', '')}")
+    if archivo_norm:
+        if _RE_MARITIMO.search(archivo_norm):
+            return 'maritimo', True, 'Nombre de archivo/hoja'
+        if _RE_AEREO.search(archivo_norm):
+            return 'aereo', True, 'Nombre de archivo/hoja'
+
+    return 'aereo', False, 'Por defecto'
 
 
 @paquetes_bp.route('/importar-excel')
@@ -1337,9 +1437,8 @@ def importar_excel_parsear():
             except Exception:
                 peso = 1
 
-        # Tipo de envío (si viene en el archivo, sino aéreo por defecto)
-        tipo_hint = _normalize_match_text(f"{r['tipo_raw']} {r['guia']}")
-        tipo_envio = 'maritimo' if ('maritimo' in tipo_hint or 'mar ' in tipo_hint) else 'aereo'
+        # Tipo de envío autodetectado desde columnas del Excel o nombre del archivo
+        tipo_envio, tipo_detectado, tipo_motivo = _detectar_tipo_envio_aereomar(r, filename=archivo.filename)
 
         estado_rastreo = _map_estatus_aereomar(estatus)
 
@@ -1376,6 +1475,8 @@ def importar_excel_parsear():
             "nombre": desc,
             "peso": peso,
             "tipo_envio": tipo_envio,
+            "tipo_detectado": tipo_detectado,
+            "tipo_motivo": tipo_motivo,
             "origen": "miami",
             "categoria": "general",
             "cantidad": 1,

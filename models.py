@@ -43,7 +43,7 @@ class Cliente(db.Model):
     telefono = db.Column(db.String(20))
     email = db.Column(db.String(120))
     creado_en = db.Column(db.DateTime, default=get_local_now)
-    activo = db.Column(db.Boolean, default=True)
+    activo = db.Column(db.Boolean, default=True, index=True)
 
     paquetes = db.relationship('Paquete', backref='cliente', lazy=True)
     facturas = db.relationship('Factura', backref='cliente', lazy=True)
@@ -86,10 +86,10 @@ class Paquete(db.Model):
     categoria = db.Column(db.String(50), default='general', index=True) # general, celular, laptop
     cantidad = db.Column(db.Integer, default=1)
     cliente_id = db.Column(db.Integer, db.ForeignKey('clientes.id'), nullable=False, index=True)
-    factura_id = db.Column(db.Integer, db.ForeignKey('facturas.id'), nullable=True)
+    factura_id = db.Column(db.Integer, db.ForeignKey('facturas.id'), nullable=True, index=True)
     notificado_whatsapp = db.Column(db.Boolean, default=False, index=True)
     fecha_notificacion = db.Column(db.DateTime, nullable=True)
-    registrado_en = db.Column(db.DateTime, default=get_local_now)
+    registrado_en = db.Column(db.DateTime, default=get_local_now, index=True)
     registrado_por = db.Column(db.Integer, db.ForeignKey('usuarios.id'))
 
     historial = db.relationship('HistorialRastreo', backref='paquete', lazy=True, cascade='all, delete-orphan')
