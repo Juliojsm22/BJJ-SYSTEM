@@ -1178,13 +1178,248 @@ def _extraer_fecha_dia(fecha_raw):
     return s.split(' ')[0]
 
 
+_RE_ICON_SHIP = re.compile(r'fa-ship|fa-anchor|fa-boat|icon-ship|ship\.(?:png|svg|jpg)|barco|\bmar[ií]tim[oa]\b|🚢|⚓', re.I)
+_RE_ICON_PLANE = re.compile(r'fa-plane|fa-fighter-jet|icon-plane|plane\.(?:png|svg|jpg)|avi[oó]n|\ba[eé]re[oa]\b|✈|🛫', re.I)
+
+
+def _detectar_icono_html(raw_cell_html, raw_row_html=""):
+    """Detecta el ícono de barco (Marítimo) o avión (Aéreo) en el HTML de Aereomar."""
+    c_html = raw_cell_html or ""
+    if _RE_ICON_SHIP.search(c_html):
+        return 'maritimo', 'Ícono Barco 🚢'
+    if _RE_ICON_PLANE.search(c_html):
+        return 'aereo', 'Ícono Avión ✈️'
+    r_html = raw_row_html or ""
+    if _RE_ICON_SHIP.search(r_html):
+        return 'maritimo', 'Ícono Barco 🚢'
+    if _RE_ICON_PLANE.search(r_html):
+        return 'aereo', 'Ícono Avión ✈️'
+    return '', ''
+
+
+def _extraer_wr_limpio(val):
+    s = _clean_excel_text(val)
+    if not s:
+        return ""
+    m = re.search(r'(WR\d+)', s, re.I)
+    return m.group(1).upper() if m else s.upper()
+
+
+def _norm_codigo_alnum(val):
+    s = _clean_excel_text(val)
+    return re.sub(r'[^a-zA-Z0-9]', '', s).upper()
+
+
+def _claves_tracking_normalizadas(val):
+    """Genera claves alfanuméricas normalizadas de un tracking (incluye versión sin prefijo USPS 420+ZIP)."""
+    alnum = _norm_codigo_alnum(val)
+    if not alnum:
+        return []
+    claves = [alnum]
+    if alnum.startswith('420') and len(alnum) >= 24 and alnum[3:8].isdigit():
+        claves.append(alnum[8:])
+    return claves
+
+
+def _clave_wr_base(val):
+    alnum = _norm_codigo_alnum(val)
+    if not alnum:
+        return ""
+    m = re.search(r'(WR\d+)', alnum)
+    return m.group(1) if m else ""
+
+
+def _construir_indice_duplicados_bd():
+    """
+    Construye un índice rápido de todos los paquetes ya registrados en BD por:
+    - número de seguimiento normalizado (completo y sin prefijo USPS 420+ZIP)
+    - tracking interno del sistema (BJJ-...)
+    - warehouse exacto y base WR#### (incluso si el WR se guardó en numero_seguimiento)
+    """
+    existentes = db.session.query(
+        Paquete.tracking_number,
+        Paquete.numero_seguimiento,
+        Paquete.warehouse
+    ).all()
+
+    seg_map = {}
+    wr_map = {}
+
+    for tr_sys, seg, wr in existentes:
+        etiqueta = tr_sys or wr or seg or 'Registrado'
+
+        if tr_sys:
+            for k in _claves_tracking_normalizadas(tr_sys):
+                seg_map.setdefault(k, etiqueta)
+
+        if seg:
+            for k in _claves_tracking_normalizadas(seg):
+                seg_map.setdefault(k, etiqueta)
+            wr_en_seg = _clave_wr_base(seg)
+            if wr_en_seg:
+                wr_map.setdefault(wr_en_seg, etiqueta)
+
+        if wr:
+            wr_alnum = _norm_codigo_alnum(wr)
+            if wr_alnum:
+                wr_map.setdefault(wr_alnum, etiqueta)
+            wr_base = _clave_wr_base(wr)
+            if wr_base:
+                wr_map.setdefault(wr_base, etiqueta)
+
+    return {'seg': seg_map, 'wr': wr_map}
+
+
+def _verificar_duplicado_bd(wr, rastreo, indice_bd):
+    """Retorna (es_duplicado: bool, motivo: str) verificando tracking y warehouse contra la BD."""
+    seg_map = indice_bd['seg']
+    wr_map = indice_bd['wr']
+
+    if rastreo:
+        for k in _claves_tracking_normalizadas(rastreo):
+            if k in seg_map:
+                return True, f"Ya registrado por tracking ({seg_map[k]})"
+        wr_en_ras = _clave_wr_base(rastreo)
+        if wr_en_ras and wr_en_ras in wr_map:
+            return True, f"Ya registrado por WR {wr_en_ras} ({wr_map[wr_en_ras]})"
+
+    if wr:
+        wr_alnum = _norm_codigo_alnum(wr)
+        wr_base = _clave_wr_base(wr)
+        if wr_alnum and wr_alnum in wr_map:
+            return True, f"Ya registrado por Warehouse {wr_base or wr} ({wr_map[wr_alnum]})"
+        if wr_base and wr_base in wr_map:
+            return True, f"Ya registrado por Warehouse {wr_base} ({wr_map[wr_base]})"
+        if wr_base and wr_base in seg_map:
+            return True, f"Ya registrado por Warehouse {wr_base} ({seg_map[wr_base]})"
+
+    return False, ""
+
+
+def _leer_html_aereomar(full_html):
+    """
+    Parsea HTML proveniente de Aereomar (página guardada .html o filas pegadas con Ctrl+C/Ctrl+V),
+    conservando la detección de íconos fa-ship (Marítimo) y fa-plane (Aéreo).
+    """
+    import html as html_lib
+
+    parsed_rows = []
+    for tr_html in re.findall(r'<tr[^>]*>(.*?)</tr>', full_html or '', re.I | re.S):
+        raw_cells = re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', tr_html, re.I | re.S)
+        if not raw_cells:
+            continue
+        text_cells = [
+            _clean_excel_text(html_lib.unescape(re.sub(r'<[^>]+>', ' ', c)))
+            for c in raw_cells
+        ]
+        if not any(text_cells):
+            continue
+        tipo_icon, icon_motivo = _detectar_icono_html(raw_cells[0], tr_html)
+        parsed_rows.append((text_cells, tipo_icon, icon_motivo))
+
+    if not parsed_rows:
+        return None, "No se encontraron filas de tabla en el HTML pegado o subido."
+
+    header_aliases = {
+        'warehouse': {'numero', 'warehouse', 'wr', 'recibo', 'wh', 'no'},
+        'estatus': {'estatus', 'estado', 'status'},
+        'rastreo': {'rastreo', 'tracking', 'numero de seguimiento', 'seguimiento', 'guia rastreo', 'tracking number'},
+        'fecha': {'fecha', 'date', 'creado', 'fecha registro'},
+        'descripcion': {'descripcion', 'contenido', 'nombre', 'description', 'producto'},
+        'peso': {'peso', 'weight', 'libras', 'lb', 'lbs'},
+        'tipo': {'tipo', 'tipo envio', 'tipo de envio', 'servicio', 'envio', 'via', 'modalidad', 'metodo'},
+        'guia': {'guia', 'guide'},
+        'destinatario': {'destinatario', 'cliente', 'consignee'},
+        'shipper': {'shipper', 'remitente'},
+        'transportista': {'transportista', 'carrier'},
+    }
+
+    header_row_idx = -1
+    col_map = {}
+    for idx, (row, _, _) in enumerate(parsed_rows[:15]):
+        candidate_map = {}
+        for col_i, cell in enumerate(row):
+            norm = _normalize_match_text(cell)
+            if not norm:
+                continue
+            for field, aliases in header_aliases.items():
+                if norm in aliases and field not in candidate_map:
+                    candidate_map[field] = col_i
+        if len(candidate_map) >= 2 and any(k in candidate_map for k in ('warehouse', 'rastreo', 'descripcion')):
+            header_row_idx = idx
+            col_map = candidate_map
+            break
+
+    # Si el usuario copió filas sin seleccionar el encabezado, detectar el formato estándar de Aereomar (col 0 = WR...)
+    start_idx = header_row_idx + 1
+    if header_row_idx == -1:
+        has_wr_rows = any(re.search(r'\bWR\d+', row[0] or '', re.I) for row, _, _ in parsed_rows[:5])
+        if has_wr_rows:
+            start_idx = 0
+            col_map = {
+                'warehouse': 0,
+                'estatus': 1,
+                'rastreo': 2,
+                'fecha': 3,
+                'descripcion': 4,
+                'destinatario': 5,
+                'shipper': 6,
+                'transportista': 7,
+                'peso': 8,
+                'guia': 9,
+            }
+        else:
+            return None, "No se encontraron encabezados ni filas WR de Aereomar en el contenido HTML."
+
+    data_rows = []
+    for row, tipo_icon, icon_motivo in parsed_rows[start_idx:]:
+        def get_col(field):
+            c_idx = col_map.get(field)
+            if c_idx is None or c_idx >= len(row):
+                return ""
+            return row[c_idx]
+
+        wr = _extraer_wr_limpio(get_col('warehouse'))
+        rastreo = _clean_excel_text(get_col('rastreo'))
+        desc = _clean_excel_text(get_col('descripcion'))
+        if not wr and not rastreo and not desc:
+            continue
+        # Ignorar filas secundarias/encabezados repetidos si no tienen WR ni tracking
+        if _normalize_match_text(wr) in ('numero', 'warehouse') and _normalize_match_text(rastreo) in ('rastreo', 'tracking'):
+            continue
+
+        data_rows.append({
+            'warehouse': wr,
+            'estatus': _clean_excel_text(get_col('estatus')),
+            'rastreo': rastreo,
+            'fecha': _clean_excel_text(get_col('fecha')),
+            'descripcion': desc,
+            'peso_raw': _clean_excel_text(get_col('peso')),
+            'tipo_raw': _clean_excel_text(get_col('tipo')),
+            'tipo_icon': tipo_icon,
+            'icon_motivo': icon_motivo,
+            'guia': _clean_excel_text(get_col('guia')),
+            'destinatario': _clean_excel_text(get_col('destinatario')),
+            'shipper': _clean_excel_text(get_col('shipper')),
+            'transportista': _clean_excel_text(get_col('transportista')),
+            'pre_header_text': '',
+        })
+
+    if not data_rows:
+        return None, "No se encontraron filas de paquetes de Aereomar en el HTML."
+    return data_rows, None
+
+
 def _leer_tabla_aereomar(file_bytes, filename):
     """
-    Lee filas desde .xlsx, .csv o .xls (HTML table) y detecta automáticamente
+    Lee filas desde .xlsx, .csv, .html/.htm o .xls (HTML table) y detecta automáticamente
     la fila de encabezados de Aereomar (saltando títulos combinados como 'Warehouses').
     """
     raw_rows = []
     fname_lower = (filename or '').lower()
+
+    if fname_lower.endswith(('.html', '.htm')):
+        return _leer_html_aereomar(file_bytes.decode('utf-8', errors='ignore'))
 
     if fname_lower.endswith('.csv'):
         text = None
@@ -1216,21 +1451,12 @@ def _leer_tabla_aereomar(file_bytes, filename):
         except Exception:
             loaded_xlsx = False
 
-        # Fallback: .xls exportado como tabla HTML (común en sistemas web)
+        # Fallback: .xls o página guardada como tabla HTML
         if not loaded_xlsx:
             text_head = file_bytes[:4096].decode('utf-8', errors='ignore').lower()
             if '<table' in text_head or '<tr' in text_head or '<html' in text_head:
-                full_html = file_bytes.decode('utf-8', errors='ignore')
-                import html as html_lib
-                for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', full_html, re.I | re.S):
-                    cells = re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', tr, re.I | re.S)
-                    if cells:
-                        raw_rows.append([
-                            _clean_excel_text(html_lib.unescape(re.sub(r'<[^>]+>', '', c)))
-                            for c in cells
-                        ])
-            else:
-                return None, "Formato no válido. Sube el archivo .xlsx o .csv exportado desde Aereomar."
+                return _leer_html_aereomar(file_bytes.decode('utf-8', errors='ignore'))
+            return None, "Formato no válido. Sube un archivo .xlsx, .csv o .html exportado/guardado desde Aereomar."
 
     if not raw_rows:
         return None, "El archivo está vacío."
@@ -1321,12 +1547,19 @@ _RE_AEREO = re.compile(r'(?:^|[^a-z0-9])(aereo|aerea|avion|air)(?:$|[^a-z0-9])')
 def _detectar_tipo_envio_aereomar(row_dict, filename=""):
     """
     Detecta automáticamente si un paquete es Aéreo o Marítimo revisando:
+    0. Ícono de barco (fa-ship) o avión (fa-plane) proveniente del portal web de Aereomar
     1. Columna explícita Tipo/Servicio/Vía
     2. Destinatario, Shipper, Guía, Estatus, Transportista y Descripción
     3. Título de la hoja o nombre del archivo Excel
     Usa límites de palabra para evitar falsos positivos (ej. 'Mariela' o 'Marcos').
     Retorna (tipo_envio, detectado_bool, motivo_str).
     """
+    # 0. Ícono detectado directamente en el HTML/DOM de Aereomar (barco/avión)
+    tipo_icon = str(row_dict.get('tipo_icon', '') or '').strip().lower()
+    if tipo_icon in ('maritimo', 'aereo'):
+        motivo = row_dict.get('icon_motivo') or ('Ícono Barco 🚢' if tipo_icon == 'maritimo' else 'Ícono Avión ✈️')
+        return tipo_icon, True, motivo
+
     # 1. Columna explícita Tipo/Servicio
     t_col = _normalize_match_text(row_dict.get('tipo_raw', ''))
     if t_col:
@@ -1377,17 +1610,66 @@ def importar_excel():
 @paquetes_bp.route('/importar-excel/parsear', methods=['POST'])
 @login_required
 def importar_excel_parsear():
-    archivo = request.files.get('archivo')
-    if not archivo or not archivo.filename:
-        return jsonify({"success": False, "error": "Por favor selecciona un archivo Excel (.xlsx) o CSV."}), 400
+    filas_raw = None
+    source_name = ""
 
-    file_bytes = archivo.read()
-    if not file_bytes:
-        return jsonify({"success": False, "error": "El archivo seleccionado está vacío."}), 400
+    # Soporta: (1) JSON del marcador 1-clic, (2) HTML/texto pegado (Ctrl+C -> Ctrl+V), (3) Archivo .xlsx/.csv/.html
+    if request.is_json:
+        payload = request.get_json(silent=True) or {}
+        if isinstance(payload.get('filas_json'), list) and payload['filas_json']:
+            source_name = payload.get('source_name') or 'Portal Aereomar (1 clic)'
+            filas_raw = []
+            for item in payload['filas_json']:
+                if not isinstance(item, dict):
+                    continue
+                wr = _extraer_wr_limpio(item.get('warehouse', ''))
+                rastreo = _clean_excel_text(item.get('rastreo', ''))
+                desc = _clean_excel_text(item.get('descripcion', ''))
+                if not wr and not rastreo and not desc:
+                    continue
+                filas_raw.append({
+                    'warehouse': wr,
+                    'estatus': _clean_excel_text(item.get('estatus', '')),
+                    'rastreo': rastreo,
+                    'fecha': _clean_excel_text(item.get('fecha', '')),
+                    'descripcion': desc,
+                    'peso_raw': _clean_excel_text(item.get('peso', '')),
+                    'tipo_raw': _clean_excel_text(item.get('tipo', '')),
+                    'tipo_icon': str(item.get('tipo_icon', '') or '').strip().lower(),
+                    'icon_motivo': _clean_excel_text(item.get('icon_motivo', '')),
+                    'guia': _clean_excel_text(item.get('guia', '')),
+                    'destinatario': _clean_excel_text(item.get('destinatario', '')),
+                    'shipper': _clean_excel_text(item.get('shipper', '')),
+                    'transportista': _clean_excel_text(item.get('transportista', '')),
+                    'pre_header_text': '',
+                })
+            if not filas_raw:
+                return jsonify({"success": False, "error": "No se recibieron filas válidas desde Aereomar."}), 400
+        elif payload.get('pasted_html'):
+            source_name = 'Tabla pegada de Aereomar'
+            filas_raw, err = _leer_html_aereomar(payload['pasted_html'])
+            if err:
+                return jsonify({"success": False, "error": err}), 400
+        elif payload.get('pasted_text'):
+            source_name = 'Texto pegado de Aereomar'
+            filas_raw, err = _leer_tabla_aereomar(payload['pasted_text'].encode('utf-8'), 'pegado.csv')
+            if err:
+                return jsonify({"success": False, "error": err}), 400
+        else:
+            return jsonify({"success": False, "error": "No se recibieron datos válidos para procesar."}), 400
+    else:
+        archivo = request.files.get('archivo')
+        if not archivo or not archivo.filename:
+            return jsonify({"success": False, "error": "Por favor selecciona un archivo Excel (.xlsx), CSV o HTML."}), 400
 
-    filas_raw, err = _leer_tabla_aereomar(file_bytes, archivo.filename)
-    if err:
-        return jsonify({"success": False, "error": err}), 400
+        file_bytes = archivo.read()
+        if not file_bytes:
+            return jsonify({"success": False, "error": "El archivo seleccionado está vacío."}), 400
+
+        source_name = archivo.filename
+        filas_raw, err = _leer_tabla_aereomar(file_bytes, archivo.filename)
+        if err:
+            return jsonify({"success": False, "error": err}), 400
 
     # Preparar clientes activos para autodetección inteligente
     clientes_activos = Cliente.query.filter_by(activo=True).order_by(Cliente.nombre_completo).all()
@@ -1397,29 +1679,20 @@ def importar_excel_parsear():
         c_words = [w for w in c_norm.split() if len(w) >= 2 and w not in _STOP_WORDS_CLIENTE]
         clientes_info.append((c, c_norm, c_words))
 
-    # Consultar paquetes existentes en BD para marcar duplicados
-    existentes = db.session.query(
-        Paquete.tracking_number,
-        Paquete.numero_seguimiento,
-        Paquete.warehouse
-    ).all()
-
-    seg_existentes = {}
-    wr_existentes = {}
-    for tr_sys, seg, wr in existentes:
-        if seg:
-            seg_existentes[_clean_excel_text(seg).lower()] = tr_sys or 'Existente'
-        if wr:
-            wr_existentes[_clean_excel_text(wr).upper()] = tr_sys or 'Existente'
+    # Consultar paquetes existentes en BD (tracking normalizado, USPS sin 420+ZIP, WR base y tracking interno)
+    indice_bd = _construir_indice_duplicados_bd()
 
     filas_procesadas = []
     fechas_set = []
-    vistos_en_archivo = set()
+    vistos_seg_lote = set()
+    vistos_wr_lote = set()
     total_duplicados = 0
     total_detectados = 0
+    total_aereos = 0
+    total_maritimos = 0
 
     for idx, r in enumerate(filas_raw, 1):
-        wr = r['warehouse'].upper() if r['warehouse'] else ""
+        wr = _extraer_wr_limpio(r['warehouse']) if r['warehouse'] else ""
         rastreo = r['rastreo'] or wr
         desc = r['descripcion'] or (f"Paquete {wr}" if wr else "Paquete importado")
         estatus = r['estatus']
@@ -1437,29 +1710,34 @@ def importar_excel_parsear():
             except Exception:
                 peso = 1
 
-        # Tipo de envío autodetectado desde columnas del Excel o nombre del archivo
-        tipo_envio, tipo_detectado, tipo_motivo = _detectar_tipo_envio_aereomar(r, filename=archivo.filename)
+        # Tipo de envío autodetectado (ícono barco/avión, columnas o nombre de archivo)
+        tipo_envio, tipo_detectado, tipo_motivo = _detectar_tipo_envio_aereomar(r, filename=source_name)
+        if tipo_envio == 'maritimo':
+            total_maritimos += 1
+        else:
+            total_aereos += 1
 
         estado_rastreo = _map_estatus_aereomar(estatus)
 
-        # Verificar duplicado en BD o dentro del mismo archivo
-        duplicado_bd = False
+        # Verificar duplicado en BD o repetido dentro del mismo archivo/lote
+        duplicado_bd, duplicado_motivo = _verificar_duplicado_bd(wr, rastreo, indice_bd)
         duplicado_archivo = False
-        duplicado_motivo = ""
 
-        rastreo_key = rastreo.lower() if rastreo else ""
-        if rastreo_key and rastreo_key in seg_existentes:
-            duplicado_bd = True
-            duplicado_motivo = f"Tracking ya registrado ({seg_existentes[rastreo_key]})"
-        elif wr and wr in wr_existentes:
-            duplicado_bd = True
-            duplicado_motivo = f"Warehouse ya registrado ({wr_existentes[wr]})"
-        elif rastreo_key and rastreo_key in vistos_en_archivo:
-            duplicado_archivo = True
-            duplicado_motivo = "Tracking repetido en este Excel"
+        claves_seg = _claves_tracking_normalizadas(rastreo)
+        wr_base = _clave_wr_base(wr)
 
-        if rastreo_key:
-            vistos_en_archivo.add(rastreo_key)
+        if not duplicado_bd:
+            if any(k in vistos_seg_lote for k in claves_seg):
+                duplicado_archivo = True
+                duplicado_motivo = "Tracking repetido en este archivo/lote"
+            elif wr_base and wr_base in vistos_wr_lote:
+                duplicado_archivo = True
+                duplicado_motivo = f"Warehouse {wr_base} repetido en este archivo/lote"
+
+        for k in claves_seg:
+            vistos_seg_lote.add(k)
+        if wr_base:
+            vistos_wr_lote.add(wr_base)
 
         if duplicado_bd or duplicado_archivo:
             total_duplicados += 1
@@ -1494,7 +1772,7 @@ def importar_excel_parsear():
 
     return jsonify({
         "success": True,
-        "filename": archivo.filename,
+        "filename": source_name,
         "filas": filas_procesadas,
         "fechas_disponibles": fechas_set,
         "resumen": {
@@ -1502,6 +1780,8 @@ def importar_excel_parsear():
             "nuevos": len(filas_procesadas) - total_duplicados,
             "duplicados": total_duplicados,
             "clientes_detectados": total_detectados,
+            "aereos": total_aereos,
+            "maritimos": total_maritimos,
         }
     })
 
@@ -1516,17 +1796,14 @@ def importar_excel_guardar():
     if not isinstance(items, list) or not items:
         return jsonify({"success": False, "error": "No se seleccionó ningún paquete para importar."}), 400
 
-    # Validar existencia de clientes y duplicados antes de guardar
+    # Validar existencia de clientes y duplicados estrictos (tracking + warehouse + USPS + lote) antes de guardar
     clientes_validos = {c.id: c for c in Cliente.query.filter_by(activo=True).all()}
-    existentes_seg = {
-        _clean_excel_text(s).lower(): (t or 'Existente')
-        for (s, t) in db.session.query(Paquete.numero_seguimiento, Paquete.tracking_number)
-        .filter(Paquete.numero_seguimiento != None).all()
-        if s
-    }
+    indice_bd = _construir_indice_duplicados_bd()
 
     errores = []
-    vistos_lote = set()
+    duplicados_bloqueados = []
+    vistos_seg_lote = set()
+    vistos_wr_lote = set()
     items_validados = []
 
     for i, item in enumerate(items, 1):
@@ -1542,7 +1819,7 @@ def importar_excel_guardar():
 
         nombre = _clean_excel_text(item.get('nombre', ''))
         numero_seg = _clean_excel_text(item.get('numero_seguimiento', ''))
-        warehouse = _clean_excel_text(item.get('warehouse', '')).upper() or None
+        warehouse = _extraer_wr_limpio(item.get('warehouse', '')) or None
         descripcion = _clean_excel_text(item.get('descripcion', ''))
         categoria = str(item.get('categoria', 'general')).strip().lower()
         if categoria not in ('general', 'celular', 'laptop'):
@@ -1579,15 +1856,42 @@ def importar_excel_guardar():
             errores.append(f"Fila #{i} ({nombre}): El peso debe ser mayor a 0 lb.")
             continue
 
-        seg_key = numero_seg.lower()
-        if seg_key in existentes_seg:
-            errores.append(f"Tracking '{numero_seg}' ya existe en el sistema ({existentes_seg[seg_key]}).")
-            continue
-        if seg_key in vistos_lote:
-            errores.append(f"Tracking '{numero_seg}' está duplicado dentro de tu selección.")
+        es_dup_bd, motivo_dup = _verificar_duplicado_bd(warehouse, numero_seg, indice_bd)
+        if es_dup_bd:
+            errores.append(f"Bloqueado ({warehouse or numero_seg}): {motivo_dup}.")
+            duplicados_bloqueados.append({
+                "warehouse": warehouse or "",
+                "numero_seguimiento": numero_seg,
+                "motivo": motivo_dup
+            })
             continue
 
-        vistos_lote.add(seg_key)
+        claves_seg = _claves_tracking_normalizadas(numero_seg)
+        wr_base = _clave_wr_base(warehouse)
+        if any(k in vistos_seg_lote for k in claves_seg):
+            motivo_lote = f"Tracking '{numero_seg}' está duplicado dentro de tu selección."
+            errores.append(motivo_lote)
+            duplicados_bloqueados.append({
+                "warehouse": warehouse or "",
+                "numero_seguimiento": numero_seg,
+                "motivo": "Tracking repetido en este lote"
+            })
+            continue
+        if wr_base and wr_base in vistos_wr_lote:
+            motivo_lote = f"Warehouse '{wr_base}' está duplicado dentro de tu selección."
+            errores.append(motivo_lote)
+            duplicados_bloqueados.append({
+                "warehouse": warehouse or "",
+                "numero_seguimiento": numero_seg,
+                "motivo": f"Warehouse {wr_base} repetido en este lote"
+            })
+            continue
+
+        for k in claves_seg:
+            vistos_seg_lote.add(k)
+        if wr_base:
+            vistos_wr_lote.add(wr_base)
+
         items_validados.append({
             'cliente_id': cliente_id,
             'nombre': nombre[:255],
@@ -1605,8 +1909,9 @@ def importar_excel_guardar():
     if errores:
         return jsonify({
             "success": False,
-            "error": errores[0] if len(errores) == 1 else f"Se encontraron {len(errores)} errores: " + " | ".join(errores[:3]),
-            "errores": errores
+            "error": errores[0] if len(errores) == 1 else f"Se bloquearon {len(errores)} registro(s): " + " | ".join(errores[:3]),
+            "errores": errores,
+            "duplicados_bloqueados": duplicados_bloqueados
         }), 400
 
     try:
