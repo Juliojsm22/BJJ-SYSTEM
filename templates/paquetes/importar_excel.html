@@ -348,6 +348,14 @@
                     </div>
 
                     <div class="ctrl-group">
+                        <label>Orden por Warehouse</label>
+                        <select id="ordenWarehouse" class="form-control" onchange="aplicarOrdenWarehouse()">
+                            <option value="asc" selected>WR menor → mayor</option>
+                            <option value="desc">WR mayor → menor</option>
+                        </select>
+                    </div>
+
+                    <div class="ctrl-group">
                         <label>Tipo (ajuste masivo)</label>
                         <select id="defaultTipo" class="form-control">
                             <option value="">Mantener detectado</option>
@@ -417,7 +425,9 @@
                             <th style="width:36px; text-align:center;">
                                 <input type="checkbox" id="chkHeaderTodos" class="row-check" onchange="seleccionarVisiblesNuevos(this.checked)">
                             </th>
-                            <th>WR / Rastreo / Fecha</th>
+                            <th style="cursor:pointer; user-select:none;" onclick="toggleOrdenWarehouse()" title="Cambiar orden por Warehouse (menor → mayor / mayor → menor)">
+                                WR / Rastreo / Fecha <i id="iconOrdenWr" class="fas fa-arrow-down-1-9" style="margin-left:4px; color:var(--accent);"></i>
+                            </th>
                             <th>Cliente *</th>
                             <th style="min-width:210px;">Nombre / Contenido *</th>
                             <th style="width:82px;">Peso (lb)</th>
@@ -639,6 +649,70 @@ async function handleFileSelect(file) {
     }
 }
 
+function parseWarehouseSortKey(wr) {
+    const s = String(wr || '').trim().toUpperCase();
+    if (!s) return { empty: true, group: 2, num: 0, tokens: [] };
+    const m = s.match(/^WR[\s\-]*(\d+)(.*)$/);
+    if (m) {
+        const num = parseInt(m[1], 10);
+        const resto = (m[2] || '').trim();
+        const tokens = resto ? (resto.match(/\d+|\D+/g) || []).map(t => /^\d+$/.test(t) ? [0, parseInt(t, 10)] : [1, t]) : [];
+        return { empty: false, group: 0, num, tokens };
+    }
+    const tokens = (s.match(/\d+|\D+/g) || []).map(t => /^\d+$/.test(t) ? [0, parseInt(t, 10)] : [1, t]);
+    return { empty: false, group: 1, num: 0, tokens };
+}
+
+function compareWarehouseKeys(ka, kb) {
+    if (ka.group !== kb.group) return ka.group - kb.group;
+    if (ka.num !== kb.num) return ka.num - kb.num;
+    const len = Math.min(ka.tokens.length, kb.tokens.length);
+    for (let i = 0; i < len; i++) {
+        const [ta, va] = ka.tokens[i];
+        const [tb, vb] = kb.tokens[i];
+        if (ta !== tb) return ta - tb;
+        if (va !== vb) return ta === 0 ? (va - vb) : String(va).localeCompare(String(vb));
+    }
+    return ka.tokens.length - kb.tokens.length;
+}
+
+function ordenarFilasPorWarehouse(filas, dir = 'asc') {
+    const mult = dir === 'desc' ? -1 : 1;
+    return [...filas].sort((a, b) => {
+        const ka = parseWarehouseSortKey(a.warehouse);
+        const kb = parseWarehouseSortKey(b.warehouse);
+        if (ka.group !== kb.group) return ka.group - kb.group;
+        if (ka.empty && kb.empty) return (a.idx || 0) - (b.idx || 0);
+        const cmp = compareWarehouseKeys(ka, kb);
+        if (cmp !== 0) return cmp * mult;
+        return (a.idx || 0) - (b.idx || 0);
+    });
+}
+
+function getOrdenWarehouse() {
+    const sel = document.getElementById('ordenWarehouse');
+    return (sel && sel.value === 'desc') ? 'desc' : 'asc';
+}
+
+function actualizarIconoOrdenWr() {
+    const icon = document.getElementById('iconOrdenWr');
+    if (!icon) return;
+    icon.className = getOrdenWarehouse() === 'desc' ? 'fas fa-arrow-down-9-1' : 'fas fa-arrow-down-1-9';
+}
+
+function aplicarOrdenWarehouse() {
+    actualizarIconoOrdenWr();
+    filasExcel = ordenarFilasPorWarehouse(filasExcel, getOrdenWarehouse());
+    renderTablaPreview();
+}
+
+function toggleOrdenWarehouse() {
+    const sel = document.getElementById('ordenWarehouse');
+    if (!sel) return;
+    sel.value = sel.value === 'desc' ? 'asc' : 'desc';
+    aplicarOrdenWarehouse();
+}
+
 function cargarResultadoParseo(res) {
     if (!res || !res.success) {
         mostrarAlertaImport((res && res.error) || 'No se pudieron leer los paquetes.', 'error');
@@ -649,6 +723,8 @@ function cargarResultadoParseo(res) {
         ...f,
         checked: !(f.duplicado_bd || f.duplicado_archivo) && Boolean(f.cliente_id)
     }));
+    filasExcel = ordenarFilasPorWarehouse(filasExcel, getOrdenWarehouse());
+    actualizarIconoOrdenWr();
 
     const badge = document.getElementById('archivoCargadoBadge');
     badge.innerHTML = `<i class="fas fa-check-circle"></i> ${escapeHtml(res.filename)} (${filasExcel.length})`;
@@ -984,7 +1060,11 @@ function actualizarResumenSeleccion() {
 }
 
 async function guardarImportacion() {
-    const seleccionados = filasExcel.filter(f => f.checked && !(f.duplicado_bd || f.duplicado_archivo));
+    const ordenWarehouse = getOrdenWarehouse();
+    const seleccionados = ordenarFilasPorWarehouse(
+        filasExcel.filter(f => f.checked && !(f.duplicado_bd || f.duplicado_archivo)),
+        ordenWarehouse
+    );
     if (seleccionados.length === 0) return;
 
     if (seleccionados.some(f => !f.cliente_id)) {
@@ -1020,7 +1100,7 @@ async function guardarImportacion() {
                 'Content-Type': 'application/json',
                 'X-CSRFToken': document.getElementById('csrfTokenInput').value
             },
-            body: JSON.stringify({ paquetes: payload })
+            body: JSON.stringify({ paquetes: payload, orden_warehouse: ordenWarehouse })
         });
         const res = await resp.json();
 

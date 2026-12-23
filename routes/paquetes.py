@@ -1205,6 +1205,50 @@ def _extraer_wr_limpio(val):
     return m.group(1).upper() if m else s.upper()
 
 
+def _warehouse_sort_key(warehouse):
+    """
+    Clave de ordenamiento natural para códigos de Warehouse (ej. WR99999 < WR100000).
+    """
+    s = _clean_excel_text(warehouse).upper()
+    if not s:
+        return (2, 0, ())
+    m = re.match(r'^WR[\s\-]*(\d+)(.*)$', s)
+    if m:
+        num = int(m.group(1))
+        resto = m.group(2).strip()
+        resto_parts = tuple(
+            (0, int(tok)) if tok.isdigit() else (1, tok)
+            for tok in re.findall(r'\d+|\D+', resto)
+        ) if resto else ()
+        return (0, num, resto_parts)
+    parts = tuple(
+        (0, int(tok)) if tok.isdigit() else (1, tok)
+        for tok in re.findall(r'\d+|\D+', s)
+    )
+    return (1, 0, parts)
+
+
+def _ordenar_por_warehouse(items, key_fn, desc=False):
+    """
+    Ordena elementos por código de Warehouse de forma natural (numérica).
+    Primero códigos WR####, luego otros códigos no vacíos y al final los registros sin Warehouse.
+    """
+    wr_items = []
+    otros_items = []
+    sin_wr = []
+    for item in items:
+        s = _clean_excel_text(key_fn(item)).upper()
+        if not s:
+            sin_wr.append(item)
+        elif re.match(r'^WR[\s\-]*\d+', s):
+            wr_items.append(item)
+        else:
+            otros_items.append(item)
+    wr_items.sort(key=lambda item: _warehouse_sort_key(key_fn(item)), reverse=desc)
+    otros_items.sort(key=lambda item: _warehouse_sort_key(key_fn(item)), reverse=desc)
+    return wr_items + otros_items + sin_wr
+
+
 def _norm_codigo_alnum(val):
     s = _clean_excel_text(val)
     return re.sub(r'[^a-zA-Z0-9]', '', s).upper()
@@ -1691,6 +1735,13 @@ def importar_excel_parsear():
     total_aereos = 0
     total_maritimos = 0
 
+    # Ordenar las filas entrantes por código de Warehouse (orden natural ascendente; sin WR al final)
+    filas_raw = _ordenar_por_warehouse(
+        filas_raw,
+        key_fn=lambda r: _extraer_wr_limpio(r.get('warehouse', '')) if r.get('warehouse') else '',
+        desc=False
+    )
+
     for idx, r in enumerate(filas_raw, 1):
         wr = _extraer_wr_limpio(r['warehouse']) if r['warehouse'] else ""
         rastreo = r['rastreo'] or wr
@@ -1795,6 +1846,10 @@ def importar_excel_guardar():
     items = data.get('paquetes')
     if not isinstance(items, list) or not items:
         return jsonify({"success": False, "error": "No se seleccionó ningún paquete para importar."}), 400
+
+    orden_warehouse = str(data.get('orden_warehouse', 'asc')).strip().lower()
+    if orden_warehouse not in ('asc', 'desc'):
+        orden_warehouse = 'asc'
 
     # Validar existencia de clientes y duplicados estrictos (tracking + warehouse + USPS + lote) antes de guardar
     clientes_validos = {c.id: c for c in Cliente.query.filter_by(activo=True).all()}
@@ -1914,17 +1969,30 @@ def importar_excel_guardar():
             "duplicados_bloqueados": duplicados_bloqueados
         }), 400
 
+    # Ordenar los paquetes validados por Warehouse antes de asignar tracking y guardar
+    items_validados = _ordenar_por_warehouse(
+        items_validados,
+        key_fn=lambda x: x.get('warehouse') or '',
+        desc=(orden_warehouse == 'desc')
+    )
+
     try:
+        from datetime import timedelta
         from models import get_local_now
         ultimo = Paquete.query.order_by(Paquete.id.desc()).first()
         next_num = (ultimo.id + 1) if ultimo else 1
-        year = get_local_now().year
+        ahora = get_local_now()
+        year = ahora.year
+        total_items = len(items_validados)
+        base_ts = ahora - timedelta(microseconds=max(0, total_items - 1))
+        if base_ts.date() != ahora.date():
+            base_ts = ahora
 
         creados = []
         costo_total = 0.0
         clientes_afectados = set()
 
-        for spec in items_validados:
+        for pos, spec in enumerate(items_validados):
             prefijo = 'A' if spec['tipo_envio'] == 'aereo' else 'M'
             tracking = f'BJJ-{prefijo}-{year}-{next_num:05d}'
             while Paquete.query.filter_by(tracking_number=tracking).first():
@@ -1932,6 +2000,7 @@ def importar_excel_guardar():
                 tracking = f'BJJ-{prefijo}-{year}-{next_num:05d}'
             next_num += 1
 
+            fecha_reg = base_ts + timedelta(microseconds=pos)
             paquete = Paquete(
                 nombre=spec['nombre'],
                 descripcion=spec['descripcion'],
@@ -1945,6 +2014,7 @@ def importar_excel_guardar():
                 warehouse=spec['warehouse'],
                 estado_rastreo=spec['estado_rastreo'],
                 tracking_number=tracking,
+                registrado_en=fecha_reg,
                 registrado_por=current_user.id
             )
             paquete.costo = paquete.calcular_costo()
@@ -1956,6 +2026,7 @@ def importar_excel_guardar():
                 estado=paquete.estado_rastreo,
                 ubicacion=spec['origen'].replace('_', ' ').title(),
                 comentarios='Paquete importado desde Excel de Aereomar',
+                creado_en=fecha_reg,
                 creado_por=current_user.id
             )
             db.session.add(historial)
